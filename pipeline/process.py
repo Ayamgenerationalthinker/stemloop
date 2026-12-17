@@ -30,7 +30,23 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     if stems is None:
         progress("separating stems", 5)
         from .separate import separate
-        stems = separate(mix, SR, quality=quality)
+        import threading
+        # separation gives no progress of its own: move the bar along an estimate
+        # (about 0.5x song length on CPU, 0.15x on GPU) so customers see it working
+        done = threading.Event()
+        est = duration * (0.15 if quality == "high" else 0.5)
+
+        def tick():
+            t0 = time.time()
+            while not done.wait(3):
+                frac = min(0.95, (time.time() - t0) / max(est, 1))
+                progress("separating stems", 5 + int(50 * frac))
+
+        threading.Thread(target=tick, daemon=True).start()
+        try:
+            stems = separate(mix, SR, quality=quality)
+        finally:
+            done.set()
     from .separate import stem_presence
     presence = stem_presence(stems)
     for name, audio in stems.items():
