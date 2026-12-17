@@ -43,8 +43,9 @@ gpu_image = (
         "audioread", "standard-aifc", "standard-sunau",
         "fastapi[standard]",
     )
-    .env({"STEMLOOP_MODEL_DIR": MODEL_DIR})
+    .env({"STEMLOOP_MODEL_DIR": MODEL_DIR, "STEMLOOP_KIT": "/kit"})
     .run_function(download_models)
+    .add_local_dir(str(ROOT / "pipeline" / "samples"), "/kit")
     .add_local_python_source("pipeline", "backend")
 )
 

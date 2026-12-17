@@ -22,4 +22,7 @@ def test_tempo_bars_and_loops(tmp_path, bpm, jitter, wander):
         covered = {round(b) + i for i in range(g["bars"])}
         assert not covered & set(info["fill_bars"]), "loop must not contain a fill"
         found.add("verse" if round(b) in info["verse_bars"] else "chorus")
-    assert found == {"verse", "chorus"}, "both grooves should be found"
+    assert found == {"verse"}, "the main groove (the verse, heard most) should be found"
+    # percussion loops: three styles, the recommended one first
+    assert len(rep["percussion"]) == 3 and rep["percussion"][0]["recommended"]
+    assert "perc_" + rep["percussion"][0]["style"] + "_full_mp3" in rep["files"]

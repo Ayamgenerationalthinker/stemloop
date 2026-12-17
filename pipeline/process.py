@@ -13,7 +13,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     t_start = time.time()
     out = Path(out_dir)
     import shutil
-    for sub in ("stems", "loops", "click"):
+    for sub in ("stems", "loops", "click", "percussion"):
         shutil.rmtree(out / sub, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     warnings, files = [], {}
@@ -78,7 +78,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
                         "check it against the song.")
     else:
         progress("finding the groove", 70)
-        grooves, ginfo = loops.find_grooves(drums_mono, SR, rh["downbeats"])
+        grooves, ginfo = loops.find_grooves(drums_mono, SR, rh["downbeats"], max_grooves=1)
         if not grooves:
             warnings.append("The drums never settle into a repeating groove, so no loop was cut.")
         rhythm_section = drums + stems["bass"] if "bass" in stems else None
@@ -129,6 +129,40 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         while first_db - bar_len >= start - 0.1:
             first_db -= bar_len
 
+    # percussion loops (congas, bells, shakers, claps) at the song's tempo, on its bar lines
+    progress("building percussion loops", 92)
+    from . import percussion
+    bar_len = meter * 60.0 / bpm
+    accents, swing = None, 0.0
+    if has_drums and meter == 4:
+        gstart = grooves_out[0]["start_time"] if grooves_out else float(rh["downbeats"][0])
+        accents = percussion.song_accents(drums_mono, SR, gstart, bar_len, 2)
+        swing = percussion.song_swing(drums_mono, SR, np.asarray(rh["downbeats"]), bar_len)
+    order = percussion.recommend_styles(bpm, accents)
+    perc_out = []
+    pdb = np.asarray(rh["downbeats"], float)
+    if steady:  # extend the bar grid back to the start of the music
+        pdb = np.r_[np.arange(first_db, pdb[0] - 1e-3, bar_len) if first_db < pdb[0] else [], pdb]
+    if meter != 4:
+        order = []
+        warnings.append("Percussion loops are made for songs in 4/4 for now; this song is in another time signature.")
+    for i, style in enumerate(order):
+        lp = percussion.loop(style, bpm, bars=2, swing=swing, accents=accents, seed=i + 1)
+        k = f"perc_{style}"
+        files[k] = save_wav(out / "percussion" / f"{k}_loop.wav", lp)
+        full = percussion.full_song(style, pdb, duration, bpm, swing=swing, accents=accents, seed=i + 1)
+        fw = save_wav(out / "percussion" / f"{k}_full.wav", full)
+        files[k + "_full_mp3"] = save_mp3_preview(fw, "320k")
+        clk = np.zeros_like(full)
+        m = min(full.shape[1], sc.shape[1])
+        clk[:, :m] = sc[:, :m]
+        fwc = save_wav(out / "percussion" / f"{k}_full_click.wav", full + 0.55 * clk)
+        files[k + "_full_click_mp3"] = save_mp3_preview(fwc, "320k")
+        Path(fw).unlink(missing_ok=True)
+        Path(fwc).unlink(missing_ok=True)
+        perc_out.append({"style": style, "label": percussion.STYLES[style]["label"], "recommended": i == 0,
+                         "bpm": round(bpm, 2), "bars": 2, "lanes": percussion.pattern_rows(style, accents)})
+
     # each loop repeated for the whole song, starting on the song's first bar line
     if steady:
         import soundfile as sf
@@ -157,6 +191,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "time_signature": "6/8" if meter == 2 else f"{meter}/4", "steady_tempo": steady, "tempo_drift_ms": rh["tempo_drift_ms"],
         "first_downbeat": round(first_db, 3),
         "beat_tracker": rh["method"], "stem_levels": presence, "grooves": grooves_out,
+        "percussion": perc_out, "swing": round(swing, 2),
         "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
         "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
     }
