@@ -54,7 +54,7 @@ volume = modal.Volume.from_name("stemloop-data", create_if_missing=True)
 jobs = modal.Dict.from_name("stemloop-jobs", create_if_missing=True)
 
 
-@app.function(image=gpu_image, gpu="L4", timeout=20 * 60, volumes={DATA: volume}, max_containers=4)
+@app.function(image=gpu_image, gpu="T4", timeout=20 * 60, volumes={DATA: volume}, max_containers=4)
 def process_job(job_id: str):
     from backend.webapp import run_job
     from pipeline.process import process
