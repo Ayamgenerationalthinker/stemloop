@@ -7,9 +7,15 @@ Storage: a Modal Volume ("stemloop-data") holds uploads and results.
 Job status: a Modal Dict ("stemloop-jobs").
 Results are deleted after 7 days by a daily cleanup.
 """
+import os
 from pathlib import Path
 
 import modal
+
+# GPU type comes from the deploy environment (GitHub repo variable STEMLOOP_GPU, e.g. "L4").
+# Empty = run on CPUs: no card needed on Modal, slower, uses the faster single-model chain.
+GPU = os.environ.get("STEMLOOP_GPU", "").strip() or None
+QUALITY = "high" if GPU else "fast"
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "/data"
@@ -54,13 +60,14 @@ volume = modal.Volume.from_name("stemloop-data", create_if_missing=True)
 jobs = modal.Dict.from_name("stemloop-jobs", create_if_missing=True)
 
 
-@app.function(image=gpu_image, gpu="T4", timeout=20 * 60, volumes={DATA: volume}, max_containers=4)
+@app.function(image=gpu_image, gpu=GPU, cpu=None if GPU else 8.0, memory=None if GPU else 16384,
+              timeout=(20 if GPU else 60) * 60, volumes={DATA: volume}, max_containers=4)
 def process_job(job_id: str):
     from backend.webapp import run_job
     from pipeline.process import process
 
     def process_fn(src, out_dir, progress):
-        return process(src, out_dir, quality="high", progress=progress)
+        return process(src, out_dir, quality=QUALITY, progress=progress)
 
     return run_job(DATA, jobs, job_id, process_fn, commit=volume.commit, reload=volume.reload)
 
