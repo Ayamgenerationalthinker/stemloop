@@ -157,27 +157,33 @@ def refine_grid(beats, y, sr):
 
 
 def analyze(path, drums, sr, harmonic=None, bass=None):
-    """Return a dict describing tempo, beats, bars and meter for the song."""
-    method = "beat_this"
+    """Tempo, beats and bars.
+
+    1. Fit an exact tempo grid to the drum hits. Most church/studio songs are played to
+       a click, and this is the most precise method (and handles swing / triplet feel).
+    2. Only if the tempo really drifts (live band) use the neural tracker, which follows
+       the band's timing beat by beat.
+    """
+    method = "grid"
     grid = None
-    res = _beat_this(path)
-    if res is not None:
+    oenv = librosa.onset.onset_strength(y=drums, sr=sr, hop_length=HOP, aggregate=np.median)
+    _, beats = librosa.beat.beat_track(onset_envelope=oenv, sr=sr, hop_length=HOP, units="time", tightness=120)
+    beats = np.asarray(beats, float)
+    if len(beats) < 8:
+        raise ValueError("Could not find a steady beat in this song.")
+    grid, _, grid_drift = refine_grid(beats, drums, sr)
+    res = _beat_this(path) if grid is None else None
+    if grid is not None:
+        meter, downbeats, beats = _choose_downbeats(grid, drums, sr, harmonic, bass)
+    elif res is not None:
+        method = "beat_this"
         beats, downbeats = res
-        # meter = median count of beats between downbeats
         counts = [np.sum((beats >= a - 0.02) & (beats < b - 0.02)) for a, b in zip(downbeats[:-1], downbeats[1:])]
         meter = int(np.median(counts)) if counts else 4
         if meter not in (2, 3, 4, 6):
             meter = 4
     else:
-        method = "librosa"
-        oenv = librosa.onset.onset_strength(y=drums, sr=sr, hop_length=HOP, aggregate=np.median)
-        _, beats = librosa.beat.beat_track(onset_envelope=oenv, sr=sr, hop_length=HOP, units="time", tightness=120)
-        beats = np.asarray(beats, float)
-        if len(beats) < 8:
-            raise ValueError("Could not find a steady beat in this song.")
-        grid, _, grid_drift = refine_grid(beats, drums, sr)
-        if grid is not None:
-            beats = grid
+        method = "tracker"
         meter, downbeats, beats = _choose_downbeats(beats, drums, sr, harmonic, bass)
 
     ibi = np.diff(beats)
@@ -189,7 +195,7 @@ def analyze(path, drums, sr, harmonic=None, bass=None):
     (period, offset), *_ = np.linalg.lstsq(A, beats, rcond=None)
     resid = beats - (idx * period + offset)
     drift_ms = float(np.sqrt(np.mean(resid ** 2)) * 1000)
-    if method == "librosa" and grid is not None:
+    if grid is not None:
         drift_ms = grid_drift
     steady = drift_ms < 25.0
     if steady:
