@@ -1,0 +1,10 @@
+# for running the pipeline locally (the cloud image installs its own copy)
+numpy
+scipy
+librosa==1.1.0
+soundfile
+torch
+demucs==4.1.0
+pytest
+fastapi[standard]
+httpx
