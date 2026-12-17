@@ -1,0 +1,149 @@
+"""Full job: song in -> stems, the song's own drum loops, click tracks, report."""
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .audio import SR, load_audio, save_wav, save_mp3_preview, to_mono
+from . import rhythm, loops, click
+
+
+def process(song_path, out_dir, stems=None, quality="high", progress=lambda stage, pct: None):
+    t_start = time.time()
+    out = Path(out_dir)
+    import shutil
+    for sub in ("stems", "loops", "click"):
+        shutil.rmtree(out / sub, ignore_errors=True)
+    out.mkdir(parents=True, exist_ok=True)
+    warnings, files = [], {}
+
+    progress("loading", 2)
+    mix = load_audio(song_path)
+    duration = mix.shape[1] / SR
+    if duration < 10:
+        raise ValueError("The song is shorter than 10 seconds.")
+    if duration > 15 * 60:
+        raise ValueError("Songs longer than 15 minutes aren't supported.")
+
+    # 1. stems
+    if stems is None:
+        progress("separating stems", 5)
+        from .separate import separate
+        stems = separate(mix, SR, quality=quality)
+    from .separate import stem_presence
+    presence = stem_presence(stems)
+    for name, audio in stems.items():
+        p = save_wav(out / "stems" / f"{name}.flac", audio)
+        files[f"stem_{name}"] = p
+        files[f"stem_{name}_mp3"] = save_mp3_preview(p)
+    progress("analysing rhythm", 60)
+
+    drums = stems["drums"]
+    drums_mono = to_mono(drums)
+    has_drums = presence.get("drums", 0) > 0.06 and np.sqrt(np.mean(drums_mono ** 2)) > 0.005
+    harmonic = sum(to_mono(stems[k]) for k in ("piano", "guitar", "other") if k in stems)
+    bass = to_mono(stems["bass"]) if "bass" in stems else None
+
+    # 2. tempo / beats / bars (analysed on drums; on the full mix if there are no drums)
+    mix_wav = save_wav(out / "_mix_for_beats.wav", mix)  # beat tracker reads a wav reliably
+    rh = rhythm.analyze(mix_wav, drums_mono if has_drums else to_mono(mix), SR, harmonic, bass)
+    Path(mix_wav).unlink(missing_ok=True)
+    bpm, meter, steady = rh["bpm"], rh["meter"], rh["steady_tempo"]
+    if not steady:
+        warnings.append(f"The tempo moves around (about {rh['tempo_drift_ms']} ms). This sounds like a live band, "
+                        "so the song click follows the band's real timing and each loop keeps the tempo it was played at.")
+
+    # 3. grooves -> loops
+    grooves_out = []
+    if not has_drums:
+        warnings.append("No drums were detected in this song, so there is no drum loop to take out. "
+                        "The tempo was estimated from the other instruments and may be half or double; "
+                        "check it against the song.")
+    else:
+        progress("finding the groove", 70)
+        grooves, ginfo = loops.find_grooves(drums_mono, SR, rh["downbeats"])
+        if not grooves:
+            warnings.append("The drums never settle into a repeating groove, so no loop was cut.")
+        rhythm_section = drums + stems["bass"] if "bass" in stems else None
+        for i, g in enumerate(grooves):
+            name = "main" if i == 0 else f"alt{i}"
+            loop, seam = loops.cut_loop(drums, SR, g["start_time"], g["bars"], meter, bpm, steady, g["end_time"])
+            # with a drifting band each loop keeps the tempo it was played at
+            loop_bpm = bpm if steady else g["bars"] * meter * 60.0 / (loop.shape[1] / SR)
+            p = save_wav(out / "loops" / f"loop_{name}.wav", loop)
+            files[f"loop_{name}"] = p
+            files[f"loop_{name}_mp3"] = save_mp3_preview(p)
+            pa = click.play_along(loop, g["bars"], meter, loop_bpm, SR)
+            p2 = save_wav(out / "loops" / f"loop_{name}_play_along.wav", pa)
+            files[f"loop_{name}_play_along"] = p2
+            files[f"loop_{name}_play_along_mp3"] = save_mp3_preview(p2)
+            if rhythm_section is not None:
+                rs, _ = loops.cut_loop(rhythm_section, SR, g["start_time"], g["bars"], meter, bpm, steady, g["end_time"])
+                files[f"loop_{name}_drums_bass"] = save_wav(out / "loops" / f"loop_{name}_drums_bass.wav", rs)
+            if seam is not None and seam < 0.8:
+                warnings.append(f"Loop '{name}' may have a small bump where it repeats (seam match {seam}).")
+            grooves_out.append({
+                "name": name, "bars": g["bars"], "start_time": round(g["start_time"], 3),
+                "occurrences": g["occurrences"], "confidence": g["confidence"], "seam_match": seam,
+                "bpm": round(loop_bpm, 2), "length_seconds": round(loop.shape[1] / SR, 4),
+            })
+        if grooves_out and grooves_out[0]["confidence"] < 0.35:
+            warnings.append("The main loop has low confidence: the drums vary a lot, so check it by ear.")
+        if presence.get("drums", 1) < 0.15:
+            warnings.append("The drums are quiet in this mix, so the loop may contain some bleed from other instruments.")
+
+    # 4. clicks
+    progress("making click tracks", 90)
+    sc = click.song_click(rh["beats"], rh["downbeats"], bpm, meter, steady, duration, SR)
+    files["click_song"] = save_wav(out / "click" / "click_song.flac", sc)
+    files["click_song_mp3"] = save_mp3_preview(files["click_song"])
+    if grooves_out:
+        lc = click.loop_click(grooves_out[0]["bars"], meter, grooves_out[0]["bpm"], SR)
+        files["click_loop"] = save_wav(out / "click" / "click_loop.wav", lc)
+
+    # first bar line at or after the music starts (the tracker can miss the first bars)
+    first_db = float(rh["downbeats"][0])
+    if steady:
+        bar_len = meter * 60.0 / bpm
+        env = np.abs(to_mono(mix))
+        hop = SR // 100
+        frames = np.sqrt(np.convolve(env ** 2, np.ones(hop) / hop, mode="valid")[::hop])
+        start = np.argmax(frames > 0.05 * frames.max()) / 100.0
+        while first_db - bar_len >= start - 0.1:
+            first_db -= bar_len
+
+    # each loop repeated for the whole song, starting on the song's first bar line
+    if steady:
+        import soundfile as sf
+        for g in grooves_out:
+            y, _ = sf.read(str(out / "loops" / f"loop_{g['name']}.wav"), dtype="float32", always_2d=True)
+            loop = y.T
+            start = int(round(first_db * SR))
+            total = mix.shape[1]
+            reps = int(np.ceil((total - start) / loop.shape[1]))
+            body = np.tile(loop, (1, reps))[:, : total - start]
+            full = np.concatenate([np.zeros((2, start), np.float32), body], axis=1)
+            fade = int(3 * SR)
+            full[:, -fade:] *= np.linspace(1, 0, fade)
+            k = f"loop_{g['name']}_full_song"
+            files[k] = save_wav(out / "loops" / f"{k}.flac", full)
+            files[k + "_mp3"] = save_mp3_preview(files[k])
+            clk = np.zeros_like(full)
+            m = min(full.shape[1], sc.shape[1])
+            clk[:, :m] = sc[:, :m]
+            withclick = full + 0.6 * clk
+            files[k + "_click_mp3"] = save_mp3_preview(save_wav(out / "loops" / f"{k}_click.flac", withclick))
+
+    report = {
+        "duration_seconds": round(duration, 2),
+        "bpm": round(bpm, 2), "bpm_half": rh["bpm_half"], "bpm_double": rh["bpm_double"],
+        "time_signature": "6/8" if meter == 2 else f"{meter}/4", "steady_tempo": steady, "tempo_drift_ms": rh["tempo_drift_ms"],
+        "first_downbeat": round(first_db, 3),
+        "beat_tracker": rh["method"], "stem_levels": presence, "grooves": grooves_out,
+        "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
+        "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
+    }
+    (out / "report.json").write_text(json.dumps(report, indent=2))
+    progress("done", 100)
+    return report
