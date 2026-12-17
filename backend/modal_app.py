@@ -34,6 +34,7 @@ gpu_image = (
     .pip_install(
         "torch", "torchaudio", "demucs==4.1.0", "librosa==1.1.0", "soundfile", "scipy", "numpy",
         "tqdm", "einops", "soxr", "rotary-embedding-torch", "beat-this", "audio-separator[gpu]",
+        "audioread", "standard-aifc", "standard-sunau",
         "fastapi[standard]",
     )
     .env({"STEMLOOP_MODEL_DIR": MODEL_DIR})
