@@ -29,7 +29,7 @@ def download_models():
 
 
 gpu_image = (
-    modal.Image.debian_slim(python_version="3.12")
+    modal.Image.debian_slim(python_version="3.13")
     .apt_install("ffmpeg")
     .pip_install(
         "torch", "torchaudio", "demucs==4.1.0", "librosa==1.1.0", "soundfile", "scipy", "numpy",
@@ -42,7 +42,7 @@ gpu_image = (
 )
 
 web_image = (
-    modal.Image.debian_slim(python_version="3.12")
+    modal.Image.debian_slim(python_version="3.13")
     .pip_install("fastapi[standard]")
     .add_local_dir(str(ROOT / "web" / "out"), SITE)
     .add_local_python_source("backend")
