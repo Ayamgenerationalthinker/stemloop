@@ -85,7 +85,17 @@ def separate(audio, sr, quality="high", device=None):
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     shifts = 2 if device == "cuda" else 0
 
-    split = _vocals_split(audio, sr) if quality == "high" else None
+    if quality != "high":
+        # fast mode (CPU): one pass of the 6-stem model
+        six = _run_demucs("htdemucs_6s", audio, sr, device, shifts)
+        return {
+            "vocals": six["vocals"],
+            "instrumental": (audio - six["vocals"]).astype(np.float32),
+            "drums": six["drums"], "bass": six["bass"],
+            "guitar": six["guitar"], "piano": six["piano"], "other": six["other"],
+        }
+
+    split = _vocals_split(audio, sr)
     if split is not None:
         vocals, instrumental = split
     else:  # fallback: Demucs does the vocal split too
@@ -95,7 +105,7 @@ def separate(audio, sr, quality="high", device=None):
 
     ft = _run_demucs("htdemucs_ft", instrumental, sr, device, shifts)
     six = _run_demucs("htdemucs_6s", instrumental, sr, device, shifts)
-    drums = _drum_cleanup(ft["drums"], sr, device, shifts) if quality == "high" else ft["drums"]
+    drums = _drum_cleanup(ft["drums"], sr, device, shifts)
     return {
         "vocals": vocals,
         "instrumental": instrumental,
