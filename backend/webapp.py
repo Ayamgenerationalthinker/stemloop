@@ -34,7 +34,7 @@ def job_dir(data_dir, job_id):
     return Path(data_dir) / "jobs" / job_id
 
 
-def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop):
+def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop, on_fail=None):
     """Worker side: process one uploaded song and record the result in `store`."""
     reload()
     job = dict(store[job_id])
@@ -61,8 +61,13 @@ def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop):
         job.update(status="done", stage="done", progress=100, report=report)
     except Exception as e:
         print("job failed", job_id, traceback.format_exc())
-        job.update(status="error", error=str(e) if isinstance(e, ValueError)
-                   else "Processing failed. Please try another file.")
+        job.update(status="error", error=(str(e) if isinstance(e, ValueError)
+                   else "Processing failed. Please try another file.") + " This song wasn't counted.")
+        if on_fail:
+            try:
+                on_fail(job)
+            except Exception:
+                print("refund failed", job_id, traceback.format_exc())
     store[job_id] = job
     return job
 
@@ -85,9 +90,24 @@ def cleanup(data_dir, store, max_age_days=7, commit=_nop):
     return removed
 
 
-def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, daily_limit=None):
+def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, daily_limit=None,
+               accounts=None, paystack=None, webhook_secret=""):
     data_dir = Path(data_dir)
-    daily_limit = int(daily_limit or os.environ.get("DAILY_LIMIT", 5))
+    daily_limit = int(daily_limit or os.environ.get("DAILY_LIMIT", 20))  # abuse guard per network
+    from .accounts import AuthError, public, packs as get_packs
+
+    def bearer(request):
+        h = request.headers.get("authorization", "")
+        return h[7:].strip() if h.lower().startswith("bearer ") else ""
+
+    def need_user(request):
+        user = accounts.user_for(bearer(request)) if accounts else None
+        if not user:
+            raise HTTPException(401, "Sign in to continue.")
+        return user
+
+    def ip_of(request):
+        return (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "x")
     salt = os.environ.get("STEMLOOP_SALT", "stemloop")
     app = FastAPI(docs_url=None, redoc_url=None)
     from fastapi.middleware.cors import CORSMiddleware
@@ -100,6 +120,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
 
     @app.post("/api/jobs")
     async def create_job(request: Request, file: UploadFile = File(...)):
+        user = need_user(request)
         name = (file.filename or "song").strip()[:200]
         ext = Path(name).suffix.lower()
         if ext not in ALLOWED:
@@ -125,15 +146,23 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(400, "The file is empty.")
 
+        try:
+            paid_with = accounts.charge_song(user)
+        except AuthError as e:
+            shutil.rmtree(d, ignore_errors=True)
+            raise HTTPException(e.status, str(e))
+        accounts.add_jobs(user, job_id)
         store[key] = used + 1
         store[job_id] = {"status": "queued", "stage": "waiting for a GPU", "progress": 0,
-                         "filename": name, "created": time.time(), "updated": time.time()}
+                         "filename": name, "created": time.time(), "updated": time.time(),
+                         "uid": user["id"], "paid_with": paid_with}
         commit()
         try:
             spawn(job_id)
         except Exception:
             store[job_id] = {**store[job_id], "status": "error",
                              "error": "The processing server is unavailable. Try again shortly."}
+            accounts.refund_song(user["id"], paid_with)
             raise HTTPException(502, "The processing server is unavailable.")
         return {"jobId": job_id}
 
@@ -172,6 +201,82 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if download:
             kw["filename"] = re.sub(r'[\\/:*?"<>|]', "", download)[:150] or target.name
         return FileResponse(target, **kw)
+
+    # ------------------------------------------------------------ accounts
+    def auth_call(fn):
+        try:
+            return fn()
+        except AuthError as e:
+            raise HTTPException(e.status, str(e))
+
+    @app.post("/api/auth/signup")
+    def signup(body: dict):
+        tok, me = auth_call(lambda: accounts.signup(body.get("name"), body.get("email"), body.get("password")))
+        return {"token": tok, "me": me}
+
+    @app.post("/api/auth/login")
+    def login(body: dict, request: Request):
+        tok, me = auth_call(lambda: accounts.login(body.get("email"), body.get("password"), ip_of(request)))
+        return {"token": tok, "me": me}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request):
+        accounts.logout(bearer(request))
+        return {"ok": True}
+
+    @app.get("/api/me")
+    def me(request: Request):
+        user = need_user(request)
+        return JSONResponse({"me": public(user), "packs": get_packs(), "payments": bool(paystack and paystack.enabled)},
+                            headers={"cache-control": "no-store"})
+
+    @app.get("/api/my/jobs")
+    def my_jobs(request: Request):
+        user = need_user(request)
+        items = []
+        for jid in user.get("jobs", [])[:50]:
+            j = store.get(jid)
+            if not j or j.get("status") == "deleted":
+                continue
+            r = j.get("report") or {}
+            items.append({"id": jid, "title": Path(j.get("filename", "song")).stem, "status": j.get("status"),
+                          "progress": j.get("progress", 0), "bpm": r.get("bpm"), "created": j.get("created")})
+        return JSONResponse({"jobs": items}, headers={"cache-control": "no-store"})
+
+    # ------------------------------------------------------------ payments
+    @app.post("/api/pay/start")
+    def pay_start(body: dict, request: Request):
+        user = need_user(request)
+        if not (paystack and paystack.enabled):
+            raise HTTPException(503, "Payments aren't switched on yet.")
+        base = str(body.get("return_url") or "").strip()
+        if not base.startswith(("https://", "http://localhost", "stemloop://", "exp://")):
+            base = str(request.base_url).rstrip("/") + "/paid"
+        return auth_call(lambda: accounts.start_payment(user, body.get("pack"), base, paystack))
+
+    @app.get("/api/pay/confirm/{reference}")
+    def pay_confirm(reference: str, request: Request):
+        user = need_user(request)
+        rec = auth_call(lambda: accounts.confirm_payment(reference, paystack))
+        if rec["uid"] != user["id"]:
+            raise HTTPException(404, "Unknown payment.")
+        fresh = accounts.user_for(bearer(request))
+        return {"status": rec["status"], "songs": rec["pack"]["songs"], "me": public(fresh)}
+
+    @app.post("/api/pay/webhook")
+    async def pay_webhook(request: Request):
+        raw = await request.body()
+        if not (paystack and paystack.signature_ok(raw, {k.lower(): v for k, v in request.headers.items()}, webhook_secret)):
+            raise HTTPException(401, "bad signature")
+        try:
+            ev = __import__("json").loads(raw)
+            if ev.get("event") == "charge.success":
+                ref = (ev.get("data") or {}).get("reference", "")
+                if ref.startswith("sl_"):
+                    accounts.confirm_payment(ref, paystack)  # re-checks with Paystack itself
+        except Exception:
+            print("webhook handling failed", traceback.format_exc())
+        return {"ok": True}
 
     @app.get("/api/health")
     def health():

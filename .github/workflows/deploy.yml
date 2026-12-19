@@ -19,6 +19,16 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.13" }
       - run: pip install modal
+      - name: Payment keys -> Modal secret
+        run: |
+          modal secret create stemloop-secrets --force \
+            PAYSTACK_SECRET_KEY="${PAYSTACK_SECRET_KEY:-none}" \
+            PAYSTACK_WEBHOOK_SECRET="${PAYSTACK_WEBHOOK_SECRET:-none}"
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
+          PAYSTACK_WEBHOOK_SECRET: ${{ secrets.PAYSTACK_WEBHOOK_SECRET }}
       - name: Deploy
         run: modal deploy backend/modal_app.py
         env:

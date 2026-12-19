@@ -54,3 +54,16 @@ python3 -m pytest -q tests
 cd app && npm install && npx expo export --platform web && cd ..
 python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
 ```
+
+## Accounts and payments
+
+- People create an account (email and password) to upload. Everyone gets 3 free songs a month
+  (`FREE_SONGS_PER_MONTH`); after that they buy bundles: 10 songs GH₵25, 30 for GH₵60, 100 for GH₵150
+  (change with `STEMLOOP_PACKS`). Paid songs never expire. A song that fails is given back.
+- Payments go through Paystack (mobile money and card). To switch them on, add these GitHub
+  repository secrets, then re-run the deploy:
+  - `PAYSTACK_SECRET_KEY` (from Paystack: Settings → API Keys & Webhooks; start with the test key)
+  - `PAYSTACK_WEBHOOK_SECRET` (optional, the webhook signing secret)
+  - In Paystack set the webhook URL to `https://<your site>/api/pay/webhook`.
+  Without a key the site works and shows "Payments open soon".
+- The loop is switched off for now (`STEMLOOP_LOOP=1` turns it back on), so songs process faster.

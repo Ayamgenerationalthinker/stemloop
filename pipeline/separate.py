@@ -120,16 +120,17 @@ def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct:
         ft = _run_demucs("htdemucs_ft", audio, sr, device, shifts)
         vocals = ft["vocals"]
         instrumental = (audio - vocals).astype(np.float32)
+    stems = {"vocals": vocals, "instrumental": instrumental,
+             "drums": ft["drums"], "bass": ft["bass"], "other": ft["other"]}
+    if os.environ.get("STEMLOOP_LOOP", "0") != "1":  # loop still in development: stems only
+        return stems
     progress("taking out the loop", 40)
     kit = _drumsep(ft["drums"], sr)
     raw_loop = kit["toms"] + kit["hh"] + kit["ride"]
     progress("cleaning the loop", 52)
     refs = [vocals, ft["bass"], ft["other"], kit["kick"], kit["snare"], kit["crash"]]
-    loop = clean_loop(raw_loop, refs, sr)
-    return {
-        "vocals": vocals, "instrumental": instrumental,
-        "drums": ft["drums"], "bass": ft["bass"], "other": ft["other"], "loop": loop,
-    }
+    stems["loop"] = clean_loop(raw_loop, refs, sr)
+    return stems
 
 
 def stem_presence(stems):

@@ -1,5 +1,6 @@
 """Full job: song in -> stems, the song's own percussion loop (full length), click."""
 import json
+import os
 import shutil
 import threading
 import time
@@ -44,7 +45,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         from .separate import separate
         progress("separating", 5)
         done = threading.Event()
-        est = duration * (0.15 if quality == "high" else 3.0)
+        est = duration * (0.15 if quality == "high" else (3.0 if os.environ.get("STEMLOOP_LOOP") == "1" else 1.7))
 
         real = {"stage": None, "pct": 5}
 
@@ -126,7 +127,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         wc = save_wav(out / "loop" / "loop_click.flac", with_click)
         files["loop_click_mp3"] = save_mp3_preview(wc, "320k")
         Path(wc).unlink(missing_ok=True)
-    if loop is None or loop_level < 1e-4:
+    if loop is not None and loop_level < 1e-4:
         warnings.append("This song has little or no percussion loop, so the loop file is very quiet or empty.")
     if not steady:
         warnings.append("The band's tempo moves in this song, so the click follows the band's own timing.")

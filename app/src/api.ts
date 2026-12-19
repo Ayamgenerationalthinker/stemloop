@@ -19,19 +19,20 @@ export type Job = {
 export type Picked = { name: string; size?: number; uri: string; mimeType?: string; file?: File };
 
 // Upload with progress (XMLHttpRequest works on Android, iPhone and web).
-export function uploadSong(song: Picked, onProgress: (pct: number) => void): Promise<string> {
+export function uploadSong(song: Picked, onProgress: (pct: number) => void, authToken?: string | null): Promise<string> {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     if (song.file) form.append("file", song.file, song.name);
     else form.append("file", { uri: song.uri, name: song.name, type: song.mimeType || "audio/mpeg" } as any);
     const x = new XMLHttpRequest();
     x.open("POST", `${API}/api/jobs`);
+    if (authToken) x.setRequestHeader("authorization", `Bearer ${authToken}`);
     x.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
     x.onload = () => {
       let body: any = {};
       try { body = JSON.parse(x.responseText); } catch {}
       if (x.status >= 200 && x.status < 300 && body.jobId) resolve(body.jobId);
-      else reject(new Error(body.detail || "The upload didn't go through. Try again."));
+      else reject(Object.assign(new Error(body.detail || "The upload didn't go through. Try again."), { status: x.status }));
     };
     x.onerror = () => reject(new Error("No connection. Check your internet and try again."));
     x.send(form);

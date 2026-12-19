@@ -27,8 +27,15 @@ def setup(tmp_path):
     def process_fn(src, out_dir, progress):
         return process(src, out_dir, stems=st, progress=progress)
 
-    app = create_app(data, store, spawn=lambda jid: run_job(data, store, jid, process_fn), daily_limit=2)
-    return TestClient(app), store, data, mix_path.read_bytes()
+    from backend.accounts import Accounts
+    import backend.accounts as A
+    A.FREE_PER_MONTH = 50
+    app = create_app(data, store, spawn=lambda jid: run_job(data, store, jid, process_fn), daily_limit=2,
+                     accounts=Accounts({}))
+    client = TestClient(app)
+    tok = client.post("/api/auth/signup", json={"name": "T", "email": "t@example.com", "password": "longpassword"}).json()["token"]
+    client.headers.update({"authorization": f"Bearer {tok}"})
+    return client, store, data, mix_path.read_bytes()
 
 
 def test_full_flow(setup):
@@ -64,9 +71,12 @@ def test_rejections(setup):
 
 def test_bad_audio_reports_error(setup):
     client, store, data, mix = setup
+    from backend.accounts import Accounts
     app = create_app(data, store, spawn=lambda jid: run_job(data, store, jid,
-                     lambda s, o, p: process(s, o, progress=p)), daily_limit=5)
+                     lambda s, o, p: process(s, o, progress=p)), daily_limit=5, accounts=Accounts({}))
     c = TestClient(app)
+    tok = c.post("/api/auth/signup", json={"name": "T", "email": "u@example.com", "password": "longpassword"}).json()["token"]
+    c.headers.update({"authorization": f"Bearer {tok}"})
     r = c.post("/api/jobs", files={"file": ("junk.mp3", b"not audio at all", "audio/mpeg")})
     j = c.get(f"/api/jobs/{r.json()['jobId']}").json()
     assert j["status"] == "error" and j["error"]

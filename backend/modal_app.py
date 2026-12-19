@@ -58,9 +58,19 @@ web_image = (
 app = modal.App("stemloop")
 volume = modal.Volume.from_name("stemloop-data", create_if_missing=True)
 jobs = modal.Dict.from_name("stemloop-jobs", create_if_missing=True)
+users = modal.Dict.from_name("stemloop-accounts", create_if_missing=True)
+# Paystack keys come from GitHub secrets via the deploy workflow ("none" = payments off)
+secrets = [modal.Secret.from_name("stemloop-secrets")]
 
 
-@app.function(image=gpu_image, gpu=GPU, cpu=None if GPU else 8.0, memory=None if GPU else 16384,
+def _paystack():
+    import os
+    from backend.accounts import Paystack
+    key = os.environ.get("PAYSTACK_SECRET_KEY", "")
+    return Paystack("" if key in ("", "none") else key)
+
+
+@app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=None if GPU else 8.0, memory=None if GPU else 16384,
               timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=4)
 def process_job(job_id: str):
     from backend.webapp import run_job
@@ -69,16 +79,22 @@ def process_job(job_id: str):
     def process_fn(src, out_dir, progress):
         return process(src, out_dir, quality=QUALITY, progress=progress)
 
-    return run_job(DATA, jobs, job_id, process_fn, commit=volume.commit, reload=volume.reload)
+    from backend.accounts import Accounts
+    refund = lambda job: Accounts(users).refund_song(job["uid"], job["paid_with"]) if job.get("uid") else None
+    return run_job(DATA, jobs, job_id, process_fn, commit=volume.commit, reload=volume.reload, on_fail=refund)
 
 
-@app.function(image=web_image, volumes={DATA: volume}, timeout=10 * 60)
+@app.function(image=web_image, volumes={DATA: volume}, timeout=10 * 60, secrets=secrets)
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app()
 def web():
+    import os
     from backend.webapp import create_app
+    from backend.accounts import Accounts
+    wh = os.environ.get("PAYSTACK_WEBHOOK_SECRET", "")
     return create_app(DATA, jobs, spawn=lambda job_id: process_job.spawn(job_id),
-                      reload=volume.reload, commit=volume.commit, site_dir=SITE)
+                      reload=volume.reload, commit=volume.commit, site_dir=SITE,
+                      accounts=Accounts(users), paystack=_paystack(), webhook_secret="" if wh == "none" else wh)
 
 
 @app.function(image=web_image, volumes={DATA: volume}, schedule=modal.Cron("17 3 * * *"))

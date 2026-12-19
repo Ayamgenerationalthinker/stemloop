@@ -105,7 +105,7 @@ export default function JobScreen() {
 
   const share = async () => {
     const link = Platform.OS === "web" ? window.location.href : `${API}/job/${id}`;
-    try { await Share.share({ message: `${title}: stems and loop on StemLoop ${link}` }); } catch {}
+    try { await Share.share({ message: `${title}: stems on StemLoop ${link}` }); } catch {}
   };
 
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
@@ -178,8 +178,8 @@ export default function JobScreen() {
         <Text key={w} style={{ marginTop: 10, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>{w}</Text>
       ))}
 
-      {/* the loop */}
-      <View style={{ marginTop: 22, borderRadius: 24, backgroundColor: C.card, padding: 20, gap: 16 }}>
+      {/* the loop (only when the server made one) */}
+      {u.loop_mp3 ? <View style={{ marginTop: 22, borderRadius: 24, backgroundColor: C.card, padding: 20, gap: 16 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <View style={{ flex: 1, paddingRight: 12 }}>
             <Text style={{ fontFamily: F.bold, fontSize: 18, color: C.cardInk }}>The loop</Text>
@@ -216,7 +216,7 @@ export default function JobScreen() {
             {busy === "dl_click" ? <ActivityIndicator color={C.cardInk} /> : <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.cardInk }}>With click</Text>}
           </Pressable>
         </View>
-      </View>
+      </View> : null}
 
       {/* stems */}
       <Text style={{ marginTop: 26, marginBottom: 4, fontFamily: F.semibold, fontSize: 13, color: C.muted }}>Stems</Text>
