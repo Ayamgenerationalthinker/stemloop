@@ -1,56 +1,56 @@
 # StemLoop
 
-Upload a song → get the stems, that song's own drum loop(s), and a click track.
+Upload a song and get:
 
-**What you get for each song**
-- **Stems:** vocals only, instrumental (everything except the voice), drums, bass, keys/piano, guitar, other. You get FLAC (lossless) and MP3 for each.
-- **Drum loops:** the song's own main groove, plus any other distinct groove (e.g. the chorus). Each loop is cut on the bar line, has no fills, and repeats seamlessly. You get the drums alone, drums + bass, and a play-along version with a count-in and click.
-- **Click:** a click for the whole song that lines up with the original. When the band drifts, the click follows the band's real timing.
-- **Report:** BPM (with half/double alternatives), time signature, steady or live tempo, and warnings when a result needs checking by ear.
+- **Stems:** vocals only, instrumental (everything except the voice), drums, bass, keys and other instruments.
+- **The loop:** the song's own percussion loop (shakers, hand drums, bells, programmed loop sounds), taken out of the recording, with **no kick, no snare, no cymbal crashes** and no voice or instruments. It plays for the full length of the song, with or without a click.
+- **Click:** a click track for the whole song, on the song's own bars.
 
-## How it fits together
+## How the loop is made
 
-Everything runs on **Modal** (one account, free Starter plan to begin):
+1. Separate the song into vocals, drums, bass and other. On a GPU, the BS-RoFormer model removes the voice first, and Demucs `htdemucs_ft` then separates the instrumental. On CPUs, `htdemucs_ft` runs on the whole song.
+2. Split the drum stem into kick, snare, toms, hi-hat, ride and crash (MDX23C DrumSep).
+3. The loop is toms + hi-hat + ride. Shakers and hats land in the hi-hat part, hand drums in toms, and bells in ride.
+4. Clean the loop (`pipeline/loopclean.py`):
+   - A spectral mask removes anything that matches the other separated parts: voice, bass, keys, kick, snare and crash.
+   - A gate silences the remaining haze between hits.
+   - On "Woye Ohen", the level between hits dropped from -42 dB to -92 dB, which is silence.
 
-```
-Browser ──upload──▶ Modal web app (website + API) ──▶ GPU job: stems → beats → loops → click
-   ▲                        │                                   │
-   └── status / downloads ◀─┴── Modal Volume "stemloop-data" ◀──┘   (job status: Modal Dict)
-```
+## Parts
 
 | Folder | What it is |
 |---|---|
-| `pipeline/` | The audio engine: separation, rhythm analysis, loop finding/cutting, click |
-| `backend/webapp.py` | Upload / status / download API (FastAPI) |
-| `backend/modal_app.py` | Modal app: website, GPU worker, daily cleanup of 7-day-old results |
-| `web/` | The website (Next.js, exported as static files and served by Modal) |
-| `tests/` | Synthetic songs with known answers, pipeline + API end-to-end tests, local dev server |
+| `app/` | The app: React Native (Expo SDK 58, Expo Router), for Android, iPhone and the web |
+| `pipeline/` | Audio engine: separation, loop extraction and cleaning, tempo and bars, click |
+| `backend/webapp.py` | Upload, status and download API (FastAPI). It also serves the web version of the app |
+| `backend/modal_app.py` | Modal: the web app, the processing worker (GPU or CPU) and a daily 7-day cleanup |
+| `tests/` | Synthetic songs with known answers, pipeline, cleaning and API tests, and a local dev server |
 
-## Setup (one time)
+## Deploying (automatic)
 
-1. Create a private GitHub repo and push this folder to it.
-2. In Modal: Settings → API Tokens → New Token.
-3. In GitHub: Settings → Secrets and variables → Actions. Add `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`.
-4. Every push to `main` builds the website and deploys to Modal. The site address shows in the Action log and the Modal dashboard (`https://<workspace>--stemloop-web.modal.run`).
+Every push to `main` runs `.github/workflows/deploy.yml`, which builds the web app (`expo export`) and deploys everything to Modal. The repo needs `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` as GitHub secrets.
 
-Optional settings: `DAILY_LIMIT` (songs per visitor per day, default 5).
+- Live site: https://princefiebor10--stemloop-web.us-east.modal.run
+- **Switching to a GPU:** add a card in Modal, then add the GitHub repo *variable* `STEMLOOP_GPU` = `L4`. This turns on the stronger vocal model and cuts processing from about 2× the song length to about 1–2 minutes.
 
-## Run it locally (no GPU)
+## Phone apps
+
+The app is in `app/`. Build it in the cloud with EAS; no Mac or Android Studio is needed:
 
 ```
-cd web && npm ci && npm run build && cd ..
-pip install -r requirements.txt "fastapi[standard]"
-python3 tests/dev_server.py        # http://127.0.0.1:8765, uses synthetic stems
+cd app
+npm install
+npx eas-cli@latest login            # free Expo account
+npx eas-cli@latest build -p android --profile preview      # an .apk to install and share
+npx eas-cli@latest build -p android --profile production   # for the Google Play Store
+npx eas-cli@latest build -p ios --profile production       # for the App Store (needs an Apple developer account)
 ```
 
-## Testing
-```
-pip install -r requirements.txt
-pytest -q tests
-```
-The tests build songs with known answers: reggae one-drop at 76 BPM (the classic double-time trap), a fast song with a human drummer, a loose drummer, and a band whose tempo drifts. Each test checks the tempo, that loops start on the bar line, that no fills end up inside a loop, and that both the verse and chorus grooves are found.
+## Local development
 
-## Known limits
-- A badly recorded song (phone or live room recording) gives rougher stems, so drum loops can carry some bleed. The report warns when this happens.
-- Splitting out "every instrument" separately beyond the six stems isn't reliable with today's models. Organ, pads, strings and horns share the "other" stem.
-- Songs without drums get stems and a click, but no drum loop.
+```
+pip install -r requirements.txt "fastapi[standard]" audio-separator
+python3 -m pytest -q tests
+cd app && npm install && npx expo export --platform web && cd ..
+python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
+```

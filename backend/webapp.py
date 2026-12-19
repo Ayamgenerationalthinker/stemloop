@@ -45,11 +45,14 @@ def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop):
         now = time.time()
         if pct in (0, 100) or now - last[0] > 2:
             last[0] = now
-            job.update(stage=stage, progress=int(pct))
-            store[job_id] = job
+            job.update(stage=stage, progress=max(int(pct), int(job.get("progress", 0))), updated=now)
+            try:
+                store[job_id] = job
+            except Exception as e:  # status is cosmetic; never let it break the work
+                print("status write failed", repr(e))
 
     try:
-        job.update(status="processing", stage="starting", progress=1)
+        job.update(status="processing", stage="starting", progress=1, updated=time.time())
         store[job_id] = job
         src = next(d.glob("input.*"))
         report = process_fn(src, d / "out", progress)
@@ -124,7 +127,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
 
         store[key] = used + 1
         store[job_id] = {"status": "queued", "stage": "waiting for a GPU", "progress": 0,
-                         "filename": name, "created": time.time()}
+                         "filename": name, "created": time.time(), "updated": time.time()}
         commit()
         try:
             spawn(job_id)
@@ -141,6 +144,10 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         job = store.get(job_id)
         if not job:
             raise HTTPException(404, "Job not found.")
+        # watchdog: a job whose worker went silent for 20 minutes has died (e.g. a restart)
+        if job.get("status") in ("queued", "processing") and time.time() - job.get("updated", job.get("created", time.time())) > 20 * 60:
+            job = {**job, "status": "error", "error": "Processing stopped unexpectedly. Please upload the song again."}
+            store[job_id] = job
         out = {k: job.get(k) for k in ("status", "stage", "progress", "error", "report", "filename")}
         urls = {}
         if job.get("status") == "done" and job.get("report"):

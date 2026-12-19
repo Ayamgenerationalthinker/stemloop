@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { View, Text, Pressable, ScrollView, ActivityIndicator, Platform, Share } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from "expo-audio";
@@ -38,18 +38,23 @@ export default function JobScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const player = useAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
-  const started = useRef(Date.now());
+  const [minsLeft, setMinsLeft] = useState<number | null>(null);
 
   useEffect(() => { setAudioModeAsync({ playsInSilentMode: true }).catch(() => {}); }, []);
 
   // poll until finished
   useEffect(() => {
     let stop = false;
+    const t0 = Date.now();
     const tick = async () => {
       try {
         const j = await getJob(String(id));
         if (stop) return;
         setJob(j); setErr(null);
+        // time left, from how fast it has moved since this screen opened
+        const pct = j.progress || 0;
+        const elapsed = (Date.now() - t0) / 1000;
+        setMinsLeft(pct > 8 && pct < 100 ? Math.max(1, Math.round(((elapsed / pct) * (100 - pct)) / 60)) : null);
         if (j.status === "done" && j.report) {
           saveRecent({ id: String(id), title: j.filename.replace(/\.[^.]+$/, ""), bpm: j.report.bpm, at: Date.now() });
         }
@@ -71,7 +76,8 @@ export default function JobScreen() {
   const toggle = (key: string, path?: string) => {
     if (!path) return;
     if (playing === key) {
-      status.playing ? player.pause() : player.play();
+      if (status.playing) player.pause();
+      else player.play();
       return;
     }
     player.replace({ uri: fileUrl(path) });
@@ -121,8 +127,7 @@ export default function JobScreen() {
   }
   if (job.status !== "done" || !job.report) {
     const pct = Math.max(1, job.progress || 0);
-    const elapsed = (Date.now() - started.current) / 1000;
-    const left = pct > 8 ? Math.max(1, Math.round(((elapsed / pct) * (100 - pct)) / 60)) : null;
+    const left = minsLeft;
     return (
       <View style={{ flex: 1, paddingHorizontal: 24, paddingTop: 24, paddingBottom: 28 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>

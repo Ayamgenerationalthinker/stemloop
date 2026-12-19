@@ -44,19 +44,24 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         from .separate import separate
         progress("separating", 5)
         done = threading.Event()
-        est = duration * (0.15 if quality == "high" else 1.8)
+        est = duration * (0.15 if quality == "high" else 3.0)
 
-        real = {"stage": None}
+        real = {"stage": None, "pct": 5}
 
         def sep_progress(stage, pct):
-            real["stage"] = stage
+            real["stage"], real["pct"] = stage, pct
             progress(stage, pct)
 
         def tick():
             t0 = time.time()
             while not done.wait(3):
-                if real["stage"] is None:  # until the separator reports its own stage
-                    progress("separating", 5 + int(33 * min(0.95, (time.time() - t0) / max(est * 0.6, 1))))
+                try:
+                    if real["stage"] is None:  # until the separator reports its own stage
+                        progress("separating", 5 + int(33 * min(0.95, (time.time() - t0) / max(est * 0.6, 1))))
+                    else:  # heartbeat: long stages still show the job is alive
+                        progress(real["stage"], real["pct"])
+                except Exception:  # a failed status write must never stop the updates
+                    pass
 
         threading.Thread(target=tick, daemon=True).start()
         try:

@@ -8,3 +8,4 @@ demucs==4.1.0
 pytest
 fastapi[standard]
 httpx
+audio-separator
