@@ -100,7 +100,9 @@ def _choose_downbeats(beats, drums, sr, harmonic=None, bass=None):
     # Chords usually change on the bar line. If they line up with every 8th (or 6th)
     # tracked beat much better than every 4th (or 3rd), the tracker is counting
     # 8th notes and the real bar is twice as long.
-    if bpm >= 105 and len(beats) >= 32 and harm is not None:
+    # halve only when the result is still a normal tempo (>= 66 BPM): a 124 BPM praise
+    # song must never become 62
+    if bpm >= 132 and len(beats) >= 32 and harm is not None:
         base = results[group][3]  # best chord alignment any phase of the normal bar can get
         for g, small in ((8, 4), (6, 3)):
             r = evaluate(g)

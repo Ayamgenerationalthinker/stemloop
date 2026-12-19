@@ -20,7 +20,6 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 ALLOWED = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
 MAX_BYTES = 50 * 1024 * 1024
@@ -88,6 +87,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     daily_limit = int(daily_limit or os.environ.get("DAILY_LIMIT", 5))
     salt = os.environ.get("STEMLOOP_SALT", "stemloop")
     app = FastAPI(docs_url=None, redoc_url=None)
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
 
     def client_key(req: Request):
         ip = (req.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (req.client.host if req.client else "x")
@@ -170,5 +171,13 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         return {"ok": True}
 
     if site_dir and Path(site_dir).is_dir():
-        app.mount("/", StaticFiles(directory=str(site_dir), html=True), name="site")
+        site = Path(site_dir).resolve()
+
+        @app.get("/{path:path}")
+        def site_file(path: str):
+            # the app is a single page: real files are served, every other path gets index.html
+            target = (site / path).resolve()
+            if path and site in target.parents and target.is_file():
+                return FileResponse(target)
+            return FileResponse(site / "index.html", headers={"cache-control": "no-cache"})
     return app

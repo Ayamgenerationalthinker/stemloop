@@ -1,2 +1,0 @@
-Percussion samples from the Versilian Community Sample Library (VCSL), https://github.com/sgossner/VCSL
-Released under CC0 1.0 Universal (public domain dedication). Trimmed and converted for StemLoop.

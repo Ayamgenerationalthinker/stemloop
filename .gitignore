@@ -6,4 +6,5 @@ __pycache__/
 *.wav
 *.flac
 *.mp3
-!pipeline/samples/**/*.flac
+app/dist/
+app/.expo/

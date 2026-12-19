@@ -13,7 +13,7 @@ from pathlib import Path
 import modal
 
 # GPU type comes from the deploy environment (GitHub repo variable STEMLOOP_GPU, e.g. "L4").
-# Empty = run on CPUs: no card needed on Modal, slower, uses the faster single-model chain.
+# Empty = run on CPUs: no card needed on Modal, slower (about 2x the song length), no RoFormer.
 GPU = os.environ.get("STEMLOOP_GPU", "").strip() or None
 QUALITY = "high" if GPU else "fast"
 
@@ -43,16 +43,15 @@ gpu_image = (
         "audioread", "standard-aifc", "standard-sunau",
         "fastapi[standard]",
     )
-    .env({"STEMLOOP_MODEL_DIR": MODEL_DIR, "STEMLOOP_KIT": "/kit"})
+    .env({"STEMLOOP_MODEL_DIR": MODEL_DIR})
     .run_function(download_models)
-    .add_local_dir(str(ROOT / "pipeline" / "samples"), "/kit")
     .add_local_python_source("pipeline", "backend")
 )
 
 web_image = (
     modal.Image.debian_slim(python_version="3.13")
     .pip_install("fastapi[standard]")
-    .add_local_dir(str(ROOT / "web" / "out"), SITE)
+    .add_local_dir(str(ROOT / "app" / "dist"), SITE)
     .add_local_python_source("backend")
 )
 
@@ -62,7 +61,7 @@ jobs = modal.Dict.from_name("stemloop-jobs", create_if_missing=True)
 
 
 @app.function(image=gpu_image, gpu=GPU, cpu=None if GPU else 8.0, memory=None if GPU else 16384,
-              timeout=(20 if GPU else 60) * 60, volumes={DATA: volume}, max_containers=4)
+              timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=4)
 def process_job(job_id: str):
     from backend.webapp import run_job
     from pipeline.process import process

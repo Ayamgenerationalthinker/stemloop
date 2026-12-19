@@ -1,13 +1,9 @@
-"""Clean stem separation, in a chain built to keep bleed out:
+"""Stem separation and loop extraction.
 
-1. BS-RoFormer (top vocal model)      song  -> vocals + instrumental (no voice)
-2. Demucs htdemucs_ft                 instrumental -> drums, bass, other
-   (separating from the *instrumental* means no voice can leak into drums/bass)
-3. Demucs htdemucs_6s                 instrumental -> guitar, piano
-4. Drum clean-up pass                 drums run through htdemucs_ft again; anything that
-                                      isn't drums (left-over keys, shakers in 'other') is removed
-
-Outputs: vocals, instrumental, drums, bass, guitar, piano, other.
+high (GPU): BS-RoFormer vocals -> Demucs htdemucs_ft on the instrumental -> DrumSep
+fast (CPU): Demucs htdemucs_ft on the song -> DrumSep
+The loop = the drum stem without kick, snare and cymbal crashes, then cleaned
+(bleed suppression against every other separated part, and a gate between hits).
 """
 import os
 import tempfile
@@ -74,51 +70,70 @@ def _vocals_split(audio, sr):
     return voc, inst
 
 
-def _drum_cleanup(drums, sr, device, shifts):
-    """Second pass on the drum stem: keep only what the model is sure is drums."""
-    again = _run_demucs("htdemucs_ft", drums, sr, device, shifts)
-    return again["drums"]
+DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
+KIT = ("kick", "snare", "toms", "hh", "ride", "crash")
 
 
-def separate(audio, sr, quality="high", device=None):
-    """audio: float32 (2, n) at 44.1 kHz. Returns dict of stem name -> (2, n) array."""
+def _drumsep(drums, sr):
+    """Split the drum stem into kick, snare, toms, hh, ride, crash (MDX23C DrumSep)."""
+    from audio_separator.separator import Separator
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "drums.wav")
+        sf.write(src, drums.T, sr, subtype="FLOAT")
+        if "drumsep" not in _MODELS:
+            sep = Separator(output_dir=tmp, output_format="WAV", model_file_dir=MODEL_DIR)
+            sep.load_model(model_filename=DRUMSEP_MODEL)
+            _MODELS["drumsep"] = sep
+        sep = _MODELS["drumsep"]
+        sep.output_dir = tmp
+        if getattr(sep, "model_instance", None) is not None:
+            sep.model_instance.output_dir = tmp
+        parts = {}
+        for p in sep.separate(src):
+            p = p if os.path.isabs(p) else os.path.join(tmp, p)
+            y, file_sr = sf.read(p, dtype="float32", always_2d=True)
+            name = os.path.basename(p).lower()
+            for k in KIT:
+                if f"({k})" in name:
+                    y = y.T[:, : drums.shape[1]]
+                    if y.shape[1] < drums.shape[1]:
+                        y = np.pad(y, ((0, 0), (0, drums.shape[1] - y.shape[1])))
+                    parts[k] = y
+    return parts
+
+
+def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct: None):
+    """audio: float32 (2, n) at 44.1 kHz.
+
+    Returns stems: vocals, instrumental, drums, bass, other, loop
+    (loop = the song's own percussion loop with the drum kit and all bleed removed).
+    """
+    from .loopclean import clean_loop
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    shifts = 2 if device == "cuda" else 0
+    shifts = 1 if device == "cuda" else 0
 
-    if quality != "high":
-        # fast mode (CPU): one pass of the 6-stem model
-        six = _run_demucs("htdemucs_6s", audio, sr, device, shifts)
-        return {
-            "vocals": six["vocals"],
-            "instrumental": (audio - six["vocals"]).astype(np.float32),
-            "drums": six["drums"], "bass": six["bass"],
-            "guitar": six["guitar"], "piano": six["piano"], "other": six["other"],
-        }
-
-    split = _vocals_split(audio, sr)
+    split = _vocals_split(audio, sr) if quality == "high" else None
     if split is not None:
         vocals, instrumental = split
-    else:  # fallback: Demucs does the vocal split too
+        ft = _run_demucs("htdemucs_ft", instrumental, sr, device, shifts)
+    else:
         ft = _run_demucs("htdemucs_ft", audio, sr, device, shifts)
         vocals = ft["vocals"]
-        instrumental = audio - vocals
-
-    ft = _run_demucs("htdemucs_ft", instrumental, sr, device, shifts)
-    six = _run_demucs("htdemucs_6s", instrumental, sr, device, shifts)
-    drums = _drum_cleanup(ft["drums"], sr, device, shifts)
+        instrumental = (audio - vocals).astype(np.float32)
+    progress("taking out the loop", 40)
+    kit = _drumsep(ft["drums"], sr)
+    raw_loop = kit["toms"] + kit["hh"] + kit["ride"]
+    progress("cleaning the loop", 52)
+    refs = [vocals, ft["bass"], ft["other"], kit["kick"], kit["snare"], kit["crash"]]
+    loop = clean_loop(raw_loop, refs, sr)
     return {
-        "vocals": vocals,
-        "instrumental": instrumental,
-        "drums": drums,
-        "bass": ft["bass"],
-        "guitar": six["guitar"],
-        "piano": six["piano"],
-        "other": six["other"],
+        "vocals": vocals, "instrumental": instrumental,
+        "drums": ft["drums"], "bass": ft["bass"], "other": ft["other"], "loop": loop,
     }
 
 
 def stem_presence(stems):
     """Loudness of each instrument stem relative to the loudest one (0..1)."""
-    levels = {k: float(np.sqrt(np.mean(v ** 2))) for k, v in stems.items() if k != "instrumental"}
+    levels = {k: float(np.sqrt(np.mean(v ** 2))) for k, v in stems.items() if k not in ("instrumental", "loop")}
     top = max(levels.values()) or 1.0
     return {k: round(v / top, 3) for k, v in levels.items()}

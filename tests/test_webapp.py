@@ -21,8 +21,11 @@ def setup(tmp_path):
     store = {}
     data = tmp_path / "data"
 
+    from tests.test_pipeline import as_stems
+    st = as_stems(stems)
+
     def process_fn(src, out_dir, progress):
-        return process(src, out_dir, stems=stems, progress=progress)
+        return process(src, out_dir, stems=st, progress=progress)
 
     app = create_app(data, store, spawn=lambda jid: run_job(data, store, jid, process_fn), daily_limit=2)
     return TestClient(app), store, data, mix_path.read_bytes()
@@ -38,12 +41,12 @@ def test_full_flow(setup):
     assert j["status"] == "done", j
     assert j["report"]["bpm"] == 76.0
     assert j["filename"] == "My Song.wav"
-    for key in ("loop_main", "loop_main_full_song_mp3", "stem_drums_mp3", "click_song_mp3"):
+    for key in ("loop", "loop_mp3", "loop_click_mp3", "stem_vocals_mp3", "click_song_mp3"):
         assert key in j["urls"], key
 
-    f = client.get(j["urls"]["loop_main"] + "&download=My Song - loop.wav")
-    assert f.status_code == 200 and f.content[:4] == b"RIFF"
-    assert "My%20Song%20-%20loop.wav" in f.headers["content-disposition"]
+    f = client.get(j["urls"]["loop_mp3"] + "&download=My Song - loop.mp3")
+    assert f.status_code == 200 and len(f.content) > 10000
+    assert "My%20Song%20-%20loop.mp3" in f.headers["content-disposition"]
     # the uploaded song is removed after processing
     assert not list((data / "jobs" / job_id).glob("input.*"))
 
