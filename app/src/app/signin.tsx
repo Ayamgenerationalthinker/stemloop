@@ -100,7 +100,7 @@ export default function SignIn() {
         {up ? "Create your account" : "Welcome back"}
       </Text>
       <Text style={{ marginTop: 8, fontFamily: F.regular, fontSize: 16, lineHeight: 24, color: C.muted }}>
-        {up ? "Your first 5 songs every month are free." : `Sign in to ${NAME}.`}
+        {up ? "Your first song is free. Then 10 free minutes every month." : `Sign in to ${NAME}.`}
       </Text>
 
       <View style={{ marginTop: 28, gap: 16 }}>

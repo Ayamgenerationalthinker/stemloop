@@ -2,9 +2,10 @@ import { useSyncExternalStore, useEffect } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { API } from "@/api";
 
-export type Me = { id: string; name: string; email: string; free_left: number; free_per_month: number; credits: number;
-  free_max_minutes?: number; max_minutes?: number; pass_until?: number | null; pass_left?: number };
-export type Pack = { id: string; kind?: "songs" | "pass"; songs?: number; days?: number; price_ghs: number };
+export type Me = { id: string; name: string; email: string; welcome: boolean; free_minutes_left: number;
+  free_minutes_per_month: number; max_minutes: number; credits: number;
+  pass_until?: number | null; pass_plan?: string | null; pass_left?: number };
+export type Pack = { id: string; kind?: "songs" | "pass"; songs?: number; days?: number; price_ghs: number; name?: string };
 type State = { ready: boolean; token: string | null; me: Me | null; packs: Pack[]; payments: boolean };
 
 const KEY = "stemloop.session";
@@ -69,8 +70,27 @@ export function useAuth() {
   return useSyncExternalStore(subscribe, () => state, () => state);
 }
 
-// songs left: the Unlimited pass, or free this month plus paid songs
+// what the person can do right now
 export const passActive = (me: Me | null) => !!me?.pass_until && me.pass_until * 1000 > Date.now();
-export const songsLeft = (me: Me | null) => (!me ? 0 : passActive(me) ? (me.pass_left ?? 0) + me.free_left + me.credits : me.free_left + me.credits);
 export const passEnds = (me: Me | null) =>
-  me?.pass_until ? new Date(me.pass_until * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
+  me?.pass_until ? new Date(me.pass_until * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+export const canUpload = (me: Me | null) =>
+  !me || passActive(me) || me.welcome || me.free_minutes_left >= 0.5 || me.credits > 0;
+export const fmtMin = (m: number) => (Number.isInteger(m) ? String(m) : m.toFixed(1));
+// short label for the top bar
+export const planLabel = (me: Me | null) => {
+  if (!me) return "";
+  if (passActive(me)) return "Unlimited";
+  if (me.welcome) return "1 free song";
+  if (me.free_minutes_left >= 0.5) return `${fmtMin(me.free_minutes_left)} free min left`;
+  if (me.credits > 0) return `${me.credits} songs left`;
+  return "Go Unlimited";
+};
+// one sentence for menus and the plans page
+export const planSentence = (me: Me | null) => {
+  if (!me) return "";
+  if (passActive(me)) return `${me.pass_plan || "Unlimited"} plan, unlimited songs until ${passEnds(me)}.`;
+  if (me.welcome) return "Your first song is free, any length up to 20 minutes.";
+  if (me.free_minutes_left < 0.5) return "You've used this month's free minutes.";
+  return `${fmtMin(me.free_minutes_left)} of ${fmtMin(me.free_minutes_per_month)} free minutes left this month.`;
+};

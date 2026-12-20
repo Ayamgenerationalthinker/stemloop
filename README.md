@@ -57,11 +57,11 @@ python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
 
 ## Accounts and payments
 
-- People create an account (email and password) to upload. Everyone gets 5 free songs a month
-  (`FREE_SONGS_PER_MONTH`), each up to 6 minutes (`FREE_MAX_MINUTES`). Paid songs can be up to 20 minutes.
-- What people can buy (change with `STEMLOOP_PACKS`): 5 songs GH₵10, 15 songs GH₵25 (never expire),
-  or Unlimited for 30 days GH₵49 (fair use: up to `PASS_SONG_CAP`=150 songs). Nothing renews by itself,
-  so it all works with mobile money. A song that fails is given back.
+- People create an account (email and password) to upload. Their first song is free (up to 20 minutes).
+  After that the free plan gives 10 minutes of songs each month (`FREE_MINUTES_PER_MONTH`).
+- Unlimited: GH₵49 for 30 days or GH₵399 for a year (change with `STEMLOOP_PACKS`). Paid once by mobile
+  money or card through Paystack; nothing renews by itself, buying again adds the time. Fair use:
+  `PASS_SONG_CAP`=150 songs a month. A song that fails is given back.
 - Payments go through Paystack (mobile money and card). To switch them on, add these GitHub
   repository secrets, then re-run the deploy:
   - `PAYSTACK_SECRET_KEY` (from Paystack: Settings → API Keys & Webhooks; start with the test key)

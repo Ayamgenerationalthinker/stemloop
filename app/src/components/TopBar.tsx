@@ -2,15 +2,15 @@ import { useState } from "react";
 import { View, Text, Pressable, Modal } from "react-native";
 import { router } from "expo-router";
 import Logo from "@/components/Logo";
-import { passActive, passEnds, signOut, songsLeft, useAuth } from "@/auth";
+import { canUpload, passActive, planLabel, planSentence, signOut, useAuth } from "@/auth";
 import { C, F } from "@/theme";
 
 // Logo, songs left and the account menu. Used on every signed-in screen.
 export default function TopBar({ maxWidth = 1120 }: { maxWidth?: number }) {
   const { me } = useAuth();
   const [open, setOpen] = useState(false);
-  const left = songsLeft(me);
   const unlimited = passActive(me);
+  const ok = canUpload(me);
   const initial = (me?.name || "?").trim().charAt(0).toUpperCase();
   return (
     <View style={{ borderBottomWidth: 1, borderBottomColor: C.line }}>
@@ -20,11 +20,11 @@ export default function TopBar({ maxWidth = 1120 }: { maxWidth?: number }) {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           {me ? (
             <Pressable onPress={() => router.push("/plans")} accessibilityRole="button"
-              accessibilityLabel={unlimited ? `Unlimited until ${passEnds(me)}` : `${left} songs left. Get more songs`}
-              style={{ height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: left > 0 ? C.chip : C.blue,
+              accessibilityLabel={`${planLabel(me)}. Plans`}
+              style={{ height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: unlimited ? "#EEF0FF" : ok ? C.chip : C.blue,
                 flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Text style={{ fontFamily: F.semibold, fontSize: 14, color: left > 0 ? C.ink : C.onBlue }}>
-                {unlimited ? `Unlimited to ${passEnds(me)}` : left > 0 ? `${left} ${left === 1 ? "song" : "songs"} left` : "Get more songs"}
+              <Text style={{ fontFamily: F.semibold, fontSize: 14, color: unlimited ? C.blue : ok ? C.ink : C.onBlue }}>
+                {planLabel(me)}
               </Text>
             </Pressable>
           ) : null}
@@ -48,12 +48,11 @@ export default function TopBar({ maxWidth = 1120 }: { maxWidth?: number }) {
               <View style={{ height: 1, backgroundColor: C.line, marginVertical: 4 }} />
               <View style={{ paddingHorizontal: 12, paddingVertical: 10 }}>
                 <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted }}>
-                  {!me ? "" : unlimited ? `Unlimited pass until ${passEnds(me)}. ${me.free_left} free songs saved for later.`
-                    : `${me.free_left} of ${me.free_per_month} free songs left this month${me.credits ? `, plus ${me.credits} paid` : ""}`}
+                  {planSentence(me)}
                 </Text>
               </View>
               {[
-                { t: "Get more songs", f: () => router.push("/plans") },
+                { t: unlimited ? "Your plan" : "Go Unlimited", f: () => router.push("/plans") },
                 { t: "Sign out", f: () => signOut() },
               ].map((x) => (
                 <Pressable key={x.t} onPress={() => { setOpen(false); x.f(); }} accessibilityRole="menuitem"

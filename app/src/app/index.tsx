@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { View, Text , ActivityIndicator } from "react-native";
 import { router, Redirect } from "expo-router";
-import { useAuth, refresh, songsLeft } from "@/auth";
+import { useAuth, refresh, canUpload } from "@/auth";
 import Home from "@/screens/Home";
 import Ring from "@/components/Ring";
 import TopBar from "@/components/TopBar";
@@ -18,7 +18,7 @@ export default function Index() {
 
   const start = async (song: Picked) => {
     setError(null);
-    if (auth.me && songsLeft(auth.me) <= 0) return router.push("/plans");
+    if (!canUpload(auth.me)) return router.push("/plans");
     if (song.size && song.size > MAX_BYTES) return setError("That file is over 50 MB. Use an MP3 instead.");
     setUploading({ name: song.name, pct: 0 });
     try {
@@ -30,7 +30,7 @@ export default function Index() {
       router.push({ pathname: "/job/[id]", params: { id } });
     } catch (e: any) {
       setUploading(null);
-      if (e.status === 402) return router.push({ pathname: "/plans", params: /minutes/.test(e.message) ? { why: "long" } : {} });
+      if (e.status === 402) return router.push({ pathname: "/plans", params: { why: e.message } });
       setError(e.message || "The upload didn't go through. Try again.");
     }
   };

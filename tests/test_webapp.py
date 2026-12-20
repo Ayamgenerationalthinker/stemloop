@@ -30,7 +30,7 @@ def setup(tmp_path):
 
     from backend.accounts import Accounts
     import backend.accounts as A
-    A.FREE_PER_MONTH = 50
+    A.FREE_MINUTES = 10000
     app = create_app(data, store, spawn=lambda jid: run_job(data, store, jid, process_fn), daily_limit=2,
                      accounts=Accounts({}))
     client = TestClient(app)
