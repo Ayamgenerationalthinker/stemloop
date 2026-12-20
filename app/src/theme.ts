@@ -30,8 +30,11 @@ export const STEM = {
   instrumental: { title: "Instrumental", note: "Everything except the vocals", color: "#15161C" },
   drums: { title: "Drums", note: "Kit and percussion", color: "#2E44F0" },
   bass: { title: "Bass", note: "Bass guitar and low synths", color: "#D99A1E" },
+  guitar: { title: "Guitar", note: "Lead and rhythm guitar", color: "#E2574C" },
+  piano: { title: "Piano and keys", note: "Piano, organ and keyboards", color: "#8A4FD8" },
   other: { title: "Keys and other", note: "Keys, guitars, horns, pads", color: "#139E8C" },
+  click: { title: "Click track", note: "On the beat, whole song", color: "#6E7382" },
 } as const;
 export type StemKey = keyof typeof STEM;
-export const STEM_ORDER: StemKey[] = ["vocals", "instrumental", "drums", "bass", "other"];
+export const STEM_ORDER: StemKey[] = ["vocals", "instrumental", "drums", "bass", "guitar", "piano", "other"];
 export const tint = (hex: string, a = 0.22) => hex + Math.round(a * 255).toString(16).padStart(2, "0");

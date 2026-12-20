@@ -1,6 +1,7 @@
 """Stem separation and loop extraction.
 
 high (GPU): BS-RoFormer vocals -> Demucs htdemucs_ft on the instrumental -> DrumSep
+Both: guitar and piano are taken out of "other" with htdemucs_6s when they are really there.
 fast (CPU): Demucs htdemucs_ft on the song -> DrumSep
 The loop = the drum stem without kick, snare and cymbal crashes, then cleaned
 (bleed suppression against every other separated part, and a gate between hits).
@@ -102,6 +103,30 @@ def _drumsep(drums, sr):
     return parts
 
 
+def split_other(other, sr, device, shifts, min_share=0.12):
+    """Take guitar and piano out of the "other" part (Demucs htdemucs_6s on that part only).
+
+    A part is kept only if it carries a real share of "other"; otherwise it stays in "other".
+    "other" keeps whatever is left, so the parts still add up to the song.
+    """
+    try:
+        six = _run_demucs("htdemucs_6s", other, sr, device, shifts)
+    except Exception:
+        return {}
+    total = float(np.sqrt(np.mean(other ** 2))) + 1e-9
+    out, rest = {}, other.copy()
+    for k in ("guitar", "piano"):
+        part = six.get(k)
+        if part is None:
+            continue
+        if float(np.sqrt(np.mean(part ** 2))) / total >= min_share:
+            out[k] = part.astype(np.float32)
+            rest = rest - part
+    if out:
+        out["other"] = rest.astype(np.float32)
+    return out
+
+
 def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct: None):
     """audio: float32 (2, n) at 44.1 kHz.
 
@@ -122,6 +147,9 @@ def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct:
         instrumental = (audio - vocals).astype(np.float32)
     stems = {"vocals": vocals, "instrumental": instrumental,
              "drums": ft["drums"], "bass": ft["bass"], "other": ft["other"]}
+    if os.environ.get("STEMLOOP_EXTRA_PARTS", "1") == "1":
+        progress("finding guitar and piano", 42)
+        stems.update(split_other(ft["other"], sr, device, shifts))
     if os.environ.get("STEMLOOP_LOOP", "0") != "1":  # loop still in development: stems only
         return stems
     progress("taking out the loop", 40)

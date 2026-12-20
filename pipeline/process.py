@@ -11,7 +11,7 @@ import numpy as np
 from .audio import SR, load_audio, save_wav, save_mp3_preview, to_mono
 from . import rhythm, click
 
-STEM_NAMES = ("vocals", "instrumental", "drums", "bass", "other")
+STEM_NAMES = ("vocals", "instrumental", "drums", "bass", "guitar", "piano", "other")
 
 
 def _loudness_match(x, target_db=-18.0, peak=0.95):
@@ -96,6 +96,12 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     rh = rhythm.analyze(mix_wav, drums_mono if has_drums else to_mono(mix), SR, harmonic, bass)
     Path(mix_wav).unlink(missing_ok=True)
     bpm, meter, steady = rh["bpm"], rh["meter"], rh["steady_tempo"]
+    from .keys import detect_key
+    harm = sum(to_mono(stems[k]) for k in ("other", "guitar", "piano") if k in stems)
+    try:
+        key = detect_key(harm, SR, bass) if not isinstance(harm, int) else None
+    except Exception:
+        key = None
     first_db = float(rh["downbeats"][0])
     if steady:
         bar_len = meter * 60.0 / bpm
@@ -145,6 +151,9 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "time_signature": "6/8" if meter == 2 else f"{meter}/4", "steady_tempo": steady,
         "tempo_drift_ms": rh["tempo_drift_ms"], "first_downbeat": round(first_db, 3),
         "beat_tracker": rh["method"], "stem_levels": presence, "loop_peaks": loop_peaks, "stem_peaks": stem_peaks,
+        "key": key["key"] if key else None, "key_confidence": key["confidence"] if key else None,
+        "beats": [round(float(b), 3) for b in rh["beats"]], "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
+        "meter": meter,
         "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
         "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
     }

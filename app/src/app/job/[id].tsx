@@ -7,9 +7,10 @@ import { saveRecent } from "@/recent";
 import { download } from "@/download";
 import Ring from "@/components/Ring";
 import Wave from "@/components/Wave";
+import MixerView from "@/mixer/MixerView";
 import TopBar from "@/components/TopBar";
 import { PlayIcon, PauseIcon, DownloadIcon, BackIcon } from "@/components/Icon";
-import { C, F, WIDE, STEM, STEM_ORDER, tint } from "@/theme";
+import { C, F, WIDE, STEM, STEM_ORDER } from "@/theme";
 
 const STAGE_TEXT: Record<string, string> = {
   "waiting for a GPU": "Waiting to start", starting: "Getting ready", loading: "Getting ready",
@@ -79,7 +80,6 @@ export default function JobScreen() {
     player.play();
     setPlaying(key);
   };
-  const seek = (key: string, f: number) => { if (playing === key && status.duration) player.seekTo(f * status.duration); };
 
   const setClick = (on: boolean) => {
     setWithClick(on);
@@ -155,7 +155,6 @@ export default function JobScreen() {
 
   const r = job.report;
   const loopOn = isLoop && status.playing;
-  const stems = STEM_ORDER.filter((k) => u[`stem_${k}_mp3`]);
 
   return (
     <View style={{ flex: 1 }}>
@@ -173,7 +172,7 @@ export default function JobScreen() {
             <View style={{ flex: wide ? 1 : undefined }}>
               <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: wide ? 38 : 30, lineHeight: wide ? 42 : 34, letterSpacing: -1, color: C.ink }}>{title}</Text>
               <View style={{ marginTop: 12, flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                {[`${Math.round(r.bpm)} BPM`, r.time_signature, fmt(r.duration_seconds)].map((t) => (
+                {[r.key ? `Key ${r.key}` : null, `${Math.round(r.bpm)} BPM`, r.time_signature, fmt(r.duration_seconds)].filter((t): t is string => !!t).map((t) => (
                   <View key={t} style={{ height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: C.chip, justifyContent: "center" }}>
                     <Text style={{ fontFamily: F.semibold, fontSize: 13, color: C.ink }}>{t}</Text>
                   </View>
@@ -228,67 +227,40 @@ export default function JobScreen() {
             </View>
           ) : null}
 
-          {/* stems */}
-          <View style={{ marginTop: 28, gap: 10 }}>
-            {stems.map((k) => {
-              const s = STEM[k];
-              const on = playing === k && status.playing;
-              const prog = playing === k && status.duration ? status.currentTime / status.duration : 0;
-              const peaks = r.stem_peaks?.[k] || Array(64).fill(0.25);
-              return (
-                <View key={k} style={{ borderRadius: 20, borderWidth: 1, borderColor: on ? tint(s.color, 0.5) : C.line,
-                  padding: 14, paddingLeft: 16, flexDirection: "row", alignItems: "center", gap: 14 }}>
-                  <Pressable onPress={() => toggle(k, u[`stem_${k}_mp3`])} accessibilityRole="button"
-                    accessibilityLabel={`${on ? "Pause" : "Play"} ${s.title}`}
-                    style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: s.color, alignItems: "center", justifyContent: "center" }}>
-                    {on ? <PauseIcon size={16} color="#fff" /> : <PlayIcon size={16} color="#fff" />}
-                  </Pressable>
-                  <View style={{ width: wide ? 190 : undefined, flex: wide ? undefined : 1 }}>
-                    <Text style={{ fontFamily: F.semibold, fontSize: 16, color: C.ink }}>{s.title}</Text>
-                    <Text numberOfLines={1} style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, color: C.muted }}>
-                      {playing === k ? `${fmt(status.currentTime)} / ${fmt(status.duration || r.duration_seconds)}` : s.note}
-                    </Text>
-                  </View>
-                  {wide ? (
-                    <View style={{ flex: 1 }}>
-                      <Wave peaks={peaks} progress={prog} color={tint(s.color, 0.28)} played={s.color} height={38} gap={2}
-                        onSeek={(f) => seek(k, f)} label={`${s.title} position`} />
-                    </View>
-                  ) : null}
-                  <Pressable onPress={() => save(k, u[`stem_${k}_mp3`], `${title} - ${s.title}.mp3`)}
-                    accessibilityRole="button" accessibilityLabel={`Download ${s.title}`}
-                    style={({ hovered, pressed }: any) => ({ width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center",
-                      backgroundColor: hovered || pressed ? C.chip : "transparent" })}>
-                    {busy === k ? <ActivityIndicator color={C.muted} /> : <DownloadIcon color={C.ink} />}
-                  </Pressable>
-                  {!wide && playing === k ? (
-                    <View pointerEvents="none" style={{ position: "absolute", left: 16, right: 16, bottom: 6, height: 3, borderRadius: 2, backgroundColor: tint(s.color, 0.2) }}>
-                      <View style={{ height: 3, width: `${prog * 100}%`, borderRadius: 2, backgroundColor: s.color }} />
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })}
+          {/* mixer: every part together, each with its own volume */}
+          <View style={{ marginTop: 26 }}>
+            <MixerView key={String(id)} wide={wide} busy={busy} duration={r.duration_seconds} downbeats={r.downbeats || []}
+              parts={[
+                ...STEM_ORDER.filter((k) => k !== "instrumental" && u[`stem_${k}_mp3`]).map((k) => ({
+                  key: k, color: STEM[k].color, url: fileUrl(u[`stem_${k}_mp3`]), peaks: r.stem_peaks?.[k],
+                  title: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Other instruments" : STEM[k].title,
+                  note: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Horns, strings, pads and the rest" : STEM[k].note,
+                })),
+                ...(u.click_song_mp3 ? [{ key: "click", color: STEM.click.color, url: fileUrl(u.click_song_mp3), title: STEM.click.title,
+                  note: `${Math.round(r.bpm)} BPM, whole song`, startGain: 0 }] : []),
+              ]}
+              onDownload={(p) => save(p.key, p.key === "click" ? u.click_song_mp3 : u[`stem_${p.key}_mp3`], `${title} - ${p.title}.mp3`)} />
+          </View>
 
-            {/* click track */}
-            <View style={{ borderRadius: 20, backgroundColor: "#F6F7FA", padding: 14, paddingLeft: 16, flexDirection: "row", alignItems: "center", gap: 14 }}>
-              <Pressable onPress={() => toggle("click", u.click_song_mp3)} accessibilityRole="button"
-                accessibilityLabel={`${playing === "click" && status.playing ? "Pause" : "Play"} click track`}
-                style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line, alignItems: "center", justifyContent: "center" }}>
-                {playing === "click" && status.playing ? <PauseIcon size={16} color={C.ink} /> : <PlayIcon size={16} color={C.ink} />}
-              </Pressable>
+          {/* the instrumental is a ready-made mix of everything but the vocals: download only */}
+          {u.stem_instrumental_mp3 ? (
+            <View style={{ marginTop: 10, borderRadius: 20, backgroundColor: "#F6F7FA", paddingVertical: 12, paddingHorizontal: 16,
+              flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontFamily: F.semibold, fontSize: 16, color: C.ink }}>Click track</Text>
-                <Text style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, color: C.muted }}>
-                  {`On the beat at ${Math.round(r.bpm)} BPM, whole song`}
-                </Text>
+                <Text style={{ fontFamily: F.semibold, fontSize: 16, color: C.ink }}>Instrumental</Text>
+                <Text style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, color: C.muted }}>The whole song without vocals, as one track</Text>
               </View>
-              <Pressable onPress={() => save("click", u.click_song_mp3, `${title} - click.mp3`)} accessibilityRole="button" accessibilityLabel="Download click track"
-                style={{ width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" }}>
-                {busy === "click" ? <ActivityIndicator color={C.muted} /> : <DownloadIcon color={C.ink} />}
+              <Pressable onPress={() => save("instrumental", u.stem_instrumental_mp3, `${title} - Instrumental.mp3`)}
+                accessibilityRole="button" accessibilityLabel="Download instrumental"
+                style={({ pressed }) => ({ height: 40, paddingHorizontal: 16, borderRadius: 14, backgroundColor: C.bg, borderWidth: 1, borderColor: C.line,
+                  flexDirection: "row", alignItems: "center", gap: 6, opacity: pressed ? 0.8 : 1 })}>
+                {busy === "instrumental" ? <ActivityIndicator color={C.muted} /> : <>
+                  <DownloadIcon color={C.ink} size={17} />
+                  <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.ink }}>Download</Text>
+                </>}
               </Pressable>
             </View>
-          </View>
+          ) : null}
 
           <Text style={{ marginTop: 18, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>
             Files are kept for 7 days. MP3 at 320 kbps.

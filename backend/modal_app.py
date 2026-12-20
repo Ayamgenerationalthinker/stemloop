@@ -50,6 +50,7 @@ gpu_image = (
 
 web_image = (
     modal.Image.debian_slim(python_version="3.13")
+    .apt_install("ffmpeg")  # ffprobe: song length at upload
     .pip_install("fastapi[standard]")
     .add_local_dir(str(ROOT / "app" / "dist"), SITE)
     .add_local_python_source("backend")

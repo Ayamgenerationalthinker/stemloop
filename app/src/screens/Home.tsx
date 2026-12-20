@@ -6,7 +6,7 @@ import TopBar from "@/components/TopBar";
 import { UploadIcon } from "@/components/Icon";
 import { C, F, WIDE, STEM, STEM_ORDER } from "@/theme";
 import { listRecent } from "@/recent";
-import { api, refresh, songsLeft, useAuth } from "@/auth";
+import { api, passActive, refresh, songsLeft, useAuth } from "@/auth";
 import type { Picked } from "@/api";
 
 type Song = { id: string; title: string; status: string; progress: number; bpm?: number | null; created: number };
@@ -51,9 +51,11 @@ export default function Home({ onPick, onOpen, error }:
         Pull a song apart.
       </Text>
       <Text style={{ marginTop: 12, maxWidth: 520, fontFamily: F.regular, fontSize: 16, lineHeight: 24, color: C.muted }}>
-        Get the vocals, instrumental, drums, bass and keys as separate tracks.
+        Get the vocals, drums, bass, guitar, keys and more as separate tracks, plus the key and a click track.
       </Text>
-      <DropZone out={out} onChoose={choose} onFile={onPick} wide={wide} />
+      <DropZone out={out} onChoose={choose} onFile={onPick} wide={wide}
+        hint={passActive(auth.me) ? `Unlimited is on. Songs up to ${auth.me?.max_minutes ?? 20} minutes.`
+          : `Free songs up to ${auth.me?.free_max_minutes ?? 6} minutes, paid up to ${auth.me?.max_minutes ?? 20}.`} />
       {error ? <Text accessibilityLiveRegion="polite" style={{ marginTop: 14, fontFamily: F.semibold, fontSize: 14, lineHeight: 20, color: C.danger }}>{error}</Text> : null}
     </View>
   );
@@ -88,7 +90,7 @@ export default function Home({ onPick, onOpen, error }:
 }
 
 // The upload area: a button everywhere, plus drag and drop on computers.
-function DropZone({ out, onChoose, onFile, wide }: { out: boolean; onChoose: () => void; onFile: (s: Picked) => void; wide: boolean }) {
+function DropZone({ out, onChoose, onFile, wide, hint }: { out: boolean; onChoose: () => void; onFile: (s: Picked) => void; wide: boolean; hint: string }) {
   const ref = useRef<any>(null);
   const [over, setOver] = useState(false);
   useEffect(() => {
@@ -120,6 +122,7 @@ function DropZone({ out, onChoose, onFile, wide }: { out: boolean; onChoose: () 
       <Text style={{ marginTop: 12, textAlign: "center", fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>
         {out ? "You've used this month's free songs." : Platform.OS === "web" && wide ? "or drop it here. MP3, WAV or M4A, up to 50 MB" : "MP3, WAV or M4A, up to 50 MB"}
       </Text>
+      {out ? null : <Text style={{ marginTop: 2, textAlign: "center", fontFamily: F.regular, fontSize: 13, color: C.muted }}>{hint}</Text>}
     </View>
   );
 }

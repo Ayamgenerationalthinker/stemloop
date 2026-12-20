@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { View, Text, Pressable, ScrollView, KeyboardAvoidingView, Platform, useWindowDimensions } from "react-native";
+import { View, Text, Pressable, ScrollView, KeyboardAvoidingView, Platform, useWindowDimensions, Image } from "react-native";
 import { router, Redirect } from "expo-router";
 import Logo, { NAME } from "@/components/Logo";
-import StemsArt from "@/components/StemsArt";
+import Svg, { Defs, LinearGradient, Stop, Rect } from "react-native-svg";
 import Field from "@/components/Field";
 import Button from "@/components/Button";
 import { signIn, signUp, useAuth } from "@/auth";
 import { C, F } from "@/theme";
+
+const BAND = require("../../assets/images/signin-band.jpg");
 
 export default function SignIn() {
   const auth = useAuth();
@@ -39,22 +41,39 @@ export default function SignIn() {
 
   const switchMode = (m: "in" | "up") => { setMode(m); setError(null); };
 
-  // the picture side
+  // the picture side: a band in the studio (Pexels photo, free to use under the Pexels license)
   const panel = (
     <View style={wide
-      ? { flex: 1, backgroundColor: C.card, borderRadius: 28, margin: 16, padding: 48, justifyContent: "space-between" }
-      : { backgroundColor: C.card, borderRadius: 24, marginHorizontal: 12, marginTop: 8, padding: 22, gap: 22 }}>
-      <Logo light />
-      <View style={wide ? { paddingVertical: 32 } : null}><StemsArt compact={!wide} /></View>
-      <View>
-        <Text style={{ fontFamily: F.bold, fontSize: wide ? 44 : 26, lineHeight: wide ? 48 : 30, letterSpacing: wide ? -1.6 : -0.8, color: "#fff" }}>
-          Pull any song apart.
-        </Text>
-        {wide ? (
-          <Text style={{ marginTop: 14, maxWidth: 420, fontFamily: F.regular, fontSize: 17, lineHeight: 26, color: C.cardMuted }}>
-            Vocals, instrumental, drums, bass and keys, each on its own clean track. For practice, covers, remixes and church.
+        ? { flex: 1, margin: 16, borderRadius: 28, overflow: "hidden", backgroundColor: C.card }
+        : { height: 280, marginHorizontal: 12, marginTop: 8, borderRadius: 24, overflow: "hidden", backgroundColor: C.card }}>
+      <Image source={BAND} resizeMode="cover" accessibilityLabel="A band recording in a studio"
+        style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }} />
+      <Svg style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} width="100%" height="100%" preserveAspectRatio="none" viewBox="0 0 1 1">
+        <Defs>
+          <LinearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor="#0D0E13" stopOpacity="0.55" />
+            <Stop offset="0.28" stopColor="#0D0E13" stopOpacity="0.05" />
+            <Stop offset={wide ? "0.5" : "0.42"} stopColor="#0D0E13" stopOpacity="0.15" />
+            <Stop offset="1" stopColor="#0D0E13" stopOpacity="0.92" />
+          </LinearGradient>
+        </Defs>
+        <Rect x="0" y="0" width="1" height="1" fill="url(#shade)" />
+      </Svg>
+      <View style={{ flex: 1, padding: wide ? 44 : 22, justifyContent: "space-between" }}>
+        <Logo light />
+        <View>
+          <Text style={{ fontFamily: F.bold, fontSize: wide ? 46 : 28, lineHeight: wide ? 50 : 32, letterSpacing: wide ? -1.6 : -0.8, color: "#fff" }}>
+            Pull any song apart.
           </Text>
-        ) : null}
+          {wide ? (
+            <Text style={{ marginTop: 14, maxWidth: 440, fontFamily: F.regular, fontSize: 17, lineHeight: 26, color: "rgba(255,255,255,0.82)" }}>
+              Vocals, drums, bass, guitar and keys, each on its own clean track. Mix them, loop a part, find the key.
+            </Text>
+          ) : null}
+          <Text style={{ marginTop: wide ? 26 : 10, fontFamily: F.regular, fontSize: 11, color: "rgba(255,255,255,0.55)" }}>
+            Photo: cottonbro studio, Pexels
+          </Text>
+        </View>
       </View>
     </View>
   );
@@ -81,7 +100,7 @@ export default function SignIn() {
         {up ? "Create your account" : "Welcome back"}
       </Text>
       <Text style={{ marginTop: 8, fontFamily: F.regular, fontSize: 16, lineHeight: 24, color: C.muted }}>
-        {up ? "Your first 3 songs every month are free." : `Sign in to ${NAME}.`}
+        {up ? "Your first 5 songs every month are free." : `Sign in to ${NAME}.`}
       </Text>
 
       <View style={{ marginTop: 28, gap: 16 }}>

@@ -30,7 +30,7 @@ export default function Index() {
       router.push({ pathname: "/job/[id]", params: { id } });
     } catch (e: any) {
       setUploading(null);
-      if (e.status === 402) return router.push("/plans");
+      if (e.status === 402) return router.push({ pathname: "/plans", params: /minutes/.test(e.message) ? { why: "long" } : {} });
       setError(e.message || "The upload didn't go through. Try again.");
     }
   };

@@ -2,8 +2,9 @@ import { useSyncExternalStore, useEffect } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { API } from "@/api";
 
-export type Me = { id: string; name: string; email: string; free_left: number; free_per_month: number; credits: number };
-export type Pack = { id: string; songs: number; price_ghs: number };
+export type Me = { id: string; name: string; email: string; free_left: number; free_per_month: number; credits: number;
+  free_max_minutes?: number; max_minutes?: number; pass_until?: number | null; pass_left?: number };
+export type Pack = { id: string; kind?: "songs" | "pass"; songs?: number; days?: number; price_ghs: number };
 type State = { ready: boolean; token: string | null; me: Me | null; packs: Pack[]; payments: boolean };
 
 const KEY = "stemloop.session";
@@ -68,5 +69,8 @@ export function useAuth() {
   return useSyncExternalStore(subscribe, () => state, () => state);
 }
 
-// songs left: free this month plus paid songs
-export const songsLeft = (me: Me | null) => (me ? me.free_left + me.credits : 0);
+// songs left: the Unlimited pass, or free this month plus paid songs
+export const passActive = (me: Me | null) => !!me?.pass_until && me.pass_until * 1000 > Date.now();
+export const songsLeft = (me: Me | null) => (!me ? 0 : passActive(me) ? (me.pass_left ?? 0) + me.free_left + me.credits : me.free_left + me.credits);
+export const passEnds = (me: Me | null) =>
+  me?.pass_until ? new Date(me.pass_until * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";

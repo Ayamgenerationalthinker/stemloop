@@ -21,7 +21,7 @@ export default function Paid() {
       for (let i = 0; i < 6 && !stop; i++) {
         try {
           const r = await api(`/api/pay/confirm/${encodeURIComponent(ref)}`);
-          if (r.status === "paid") { setMe(r.me); return setState({ ok: true, text: `${r.songs} songs added to your account.` }); }
+          if (r.status === "paid") { setMe(r.me); return setState({ ok: true, text: r.pass ? "Unlimited is on for the next 30 days." : `${r.songs} songs added to your account.` }); }
           if (r.status !== "pending" && r.status !== "abandoned") return setState({ text: "The payment didn't go through. No money was taken for songs." });
         } catch (e: any) { return setState({ text: e.message }); }
         await new Promise((res) => setTimeout(res, 2500));

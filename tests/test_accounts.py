@@ -75,7 +75,7 @@ def test_payment_credits_once_and_checks_amount():
     a, ps = Accounts({}), FakePaystack()
     tok, _ = a.signup("Ama", "ama@example.com", "longpassword")
     u = a.user_for(tok)
-    r = a.start_payment(u, "p10", "https://site/paid", ps)
+    r = a.start_payment(u, "p15", "https://site/paid", ps)
     assert ps.last["amount"] == 2500 and r["authorization_url"].endswith(r["reference"])
     # not paid yet
     assert a.confirm_payment(r["reference"], ps)["status"] == "abandoned"
@@ -88,7 +88,7 @@ def test_payment_credits_once_and_checks_amount():
     ps.results[r["reference"]] = {"status": "success", "amount": 2500, "currency": "GHS"}
     for _ in range(3):
         a.confirm_payment(r["reference"], ps)
-    assert a.user_for(tok)["credits"] == 10
+    assert a.user_for(tok)["credits"] == 15
 
 
 def test_webhook_signature():
@@ -123,16 +123,52 @@ def test_api_flow(tmp_path):
     r = c.post("/api/jobs", files={"file": song}, headers=H)
     assert r.status_code == 402 and "free songs" in r.json()["detail"]
     assert len(c.get("/api/my/jobs", headers=H).json()["jobs"]) == FREE_PER_MONTH
-    # buy 10 songs
-    start = c.post("/api/pay/start", json={"pack": "p10"}, headers=H).json()
-    ps.results[start["reference"]] = {"status": "success", "amount": 2500, "currency": "GHS"}
+    # buy 5 songs
+    start = c.post("/api/pay/start", json={"pack": "p5"}, headers=H).json()
+    ps.results[start["reference"]] = {"status": "success", "amount": 1000, "currency": "GHS"}
     conf = c.get(f"/api/pay/confirm/{start['reference']}", headers=H).json()
-    assert conf["status"] == "paid" and conf["me"]["credits"] == 10
+    assert conf["status"] == "paid" and conf["me"]["credits"] == 5
     assert c.post("/api/jobs", files={"file": song}, headers=H).status_code == 200
-    assert c.get("/api/me", headers=H).json()["me"]["credits"] == 9
+    assert c.get("/api/me", headers=H).json()["me"]["credits"] == 4
     # a forged webhook is refused
     assert c.post("/api/pay/webhook", content=b'{"event":"charge.success"}',
                   headers={"x-paystack-signature": "bad"}).status_code == 401
     # someone else can't confirm (or see) this payment
     t2 = c.post("/api/auth/signup", json={"name": "Kofi", "email": "kofi@example.com", "password": "longpassword"}).json()["token"]
     assert c.get(f"/api/pay/confirm/{start['reference']}", headers={"authorization": f"Bearer {t2}"}).status_code == 404
+
+
+def test_unlimited_pass_and_length_limits(monkeypatch):
+    import backend.accounts as A
+    a, ps = Accounts({}), FakePaystack()
+    tok, _ = a.signup("Ama", "ama@example.com", "longpassword")
+    u = a.user_for(tok)
+    # a 10-minute song can't use a free song
+    with pytest.raises(AuthError) as e:
+        a.charge_song(u, minutes=10)
+    assert e.value.status == 402 and "6 minutes" in str(e.value)
+    # nothing over 20 minutes
+    with pytest.raises(AuthError):
+        a.charge_song(u, minutes=25)
+    # buy the pass: unlimited for 30 days, free songs untouched
+    r = a.start_payment(u, "unl30", "https://site/paid", ps)
+    assert ps.last["amount"] == 4900
+    ps.results[r["reference"]] = {"status": "success", "amount": 4900, "currency": "GHS"}
+    a.confirm_payment(r["reference"], ps); a.confirm_payment(r["reference"], ps)
+    me = A.public(a.user_for(tok))
+    assert 29.9 < (me["pass_until"] - time.time()) / 86400 <= 30 and me["pass_left"] == A.PASS_CAP
+    assert a.charge_song(u, minutes=10) == "pass"
+    assert A.public(a.user_for(tok))["free_left"] == A.FREE_PER_MONTH
+    a.refund_song(u["id"], "pass")
+    assert A.public(a.user_for(tok))["pass_left"] == A.PASS_CAP
+    # buying again while active adds 30 more days
+    r2 = a.start_payment(u, "unl30", "https://site/paid", ps)
+    ps.results[r2["reference"]] = {"status": "success", "amount": 4900, "currency": "GHS"}
+    a.confirm_payment(r2["reference"], ps)
+    assert 59.9 < (A.public(a.user_for(tok))["pass_until"] - time.time()) / 86400 <= 60
+    # fair-use cap, then back to free songs
+    user = a.user_for(tok); user["pass_used"] = A.PASS_CAP; a._save(user)
+    assert a.charge_song(u, minutes=3) == "free"
+    # an expired pass does nothing
+    user = a.user_for(tok); user["pass_until"] = time.time() - 1; user["pass_used"] = 0; a._save(user)
+    assert A.public(a.user_for(tok))["pass_until"] is None

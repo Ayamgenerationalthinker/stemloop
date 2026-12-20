@@ -90,6 +90,17 @@ def cleanup(data_dir, store, max_age_days=7, commit=_nop):
     return removed
 
 
+def _minutes(path):
+    """Song length in minutes, or None if it can't be read here (the worker checks again)."""
+    import subprocess
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+        return float(out) / 60 if out else None
+    except Exception:
+        return None
+
+
 def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, daily_limit=None,
                accounts=None, paystack=None, webhook_secret=""):
     data_dir = Path(data_dir)
@@ -127,7 +138,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(400, f"Use one of: {', '.join(sorted(ALLOWED))}")
         key = client_key(request)
         used = store.get(key, 0)
-        if used >= daily_limit:
+        if used >= daily_limit and not accounts.has_paid(user):  # abuse guard for free accounts only
             raise HTTPException(429, f"Daily limit reached ({daily_limit} songs). Try again tomorrow.")
 
         job_id = uuid.uuid4().hex
@@ -146,8 +157,9 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(400, "The file is empty.")
 
+        minutes = _minutes(d / f"input{ext}")
         try:
-            paid_with = accounts.charge_song(user)
+            paid_with = accounts.charge_song(user, minutes)
         except AuthError as e:
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(e.status, str(e))
@@ -290,7 +302,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if rec["uid"] != user["id"]:
             raise HTTPException(404, "Unknown payment.")
         fresh = accounts.user_for(bearer(request))
-        return {"status": rec["status"], "songs": rec["pack"]["songs"], "me": public(fresh)}
+        return {"status": rec["status"], "songs": rec["pack"].get("songs"), "pass": rec["pack"].get("kind") == "pass", "me": public(fresh)}
 
     @app.post("/api/pay/webhook")
     async def pay_webhook(request: Request):
