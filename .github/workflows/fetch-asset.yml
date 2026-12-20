@@ -1,0 +1,23 @@
+# One-off: download a licensed image into the repo (run by hand).
+name: fetch asset
+on:
+  workflow_dispatch:
+    inputs:
+      url: { description: "Image URL", required: true }
+      path: { description: "Where to save it in the repo", required: true }
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p "$(dirname "$P")"
+          curl -fL --max-filesize 5000000 -o "$P" "$U"
+          file "$P" | grep -qi "jpeg\|png" || (echo "not an image" && exit 1)
+          git config user.name "github-actions" && git config user.email "actions@github.com"
+          git add "$P" && git commit -m "Add $P" && git push
+        env:
+          U: ${{ inputs.url }}
+          P: ${{ inputs.path }}
