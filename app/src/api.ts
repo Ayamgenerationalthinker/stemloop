@@ -8,7 +8,7 @@ export const API = Platform.OS === "web" && typeof window !== "undefined" ? wind
 export type Report = {
   duration_seconds: number; bpm: number; bpm_half: number; bpm_double: number;
   time_signature: string; steady_tempo: boolean; warnings: string[];
-  loop_peaks?: number[]; files: Record<string, string>;
+  loop_peaks?: number[]; stem_peaks?: Record<string, number[]>; files: Record<string, string>;
 };
 export type Job = {
   status: "queued" | "processing" | "done" | "error" | "deleted";

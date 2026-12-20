@@ -4,10 +4,10 @@ import * as Sharing from "expo-sharing";
 
 // Web: a normal browser download. Phone: save, then the share sheet (Files, WhatsApp, Drive…).
 export async function download(url: string, name: string) {
-  const safe = name.replace(/[^\p{L}\p{N} ._-]/gu, "").trim() || "stemloop";
+  const safe = name.replace(/[^\p{L}\p{N} ._-]/gu, "").trim() || "unmix";
   if (Platform.OS === "web") {
     const a = document.createElement("a");
-    a.href = `${url}&download=${encodeURIComponent(safe)}`;
+    a.href = `${url}${url.includes("?") ? "&" : "?"}download=${encodeURIComponent(safe)}`;
     a.download = safe;
     document.body.appendChild(a);
     a.click();

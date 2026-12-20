@@ -182,8 +182,37 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if job.get("status") == "done" and job.get("report"):
             for k, p in job["report"].get("files", {}).items():
                 urls[k] = f"/files/{job_id}/{p}?v=1"
+            urls["all_zip"] = f"/files/{job_id}/all.zip"
         out["urls"] = urls
         return JSONResponse(out, headers={"cache-control": "no-store"})
+
+    @app.get("/files/{job_id}/all.zip")
+    def get_zip(job_id: str, download: str | None = None):
+        """Every stem plus the click as MP3s, in one zip."""
+        import tempfile, zipfile
+        from starlette.background import BackgroundTask
+        if not UUID_RE.match(job_id):
+            raise HTTPException(400, "Bad job id.")
+        job = store.get(job_id) or {}
+        files = (job.get("report") or {}).get("files") or {}
+        if job.get("status") != "done" or not files:
+            raise HTTPException(404, "Not found.")
+        base = job_dir(data_dir, job_id) / "out"
+        title = re.sub(r'[\\/:*?"<>|]', "", Path(job.get("filename", "song")).stem)[:100] or "song"
+        names = {"stem_vocals_mp3": "Vocals", "stem_instrumental_mp3": "Instrumental", "stem_drums_mp3": "Drums",
+                 "stem_bass_mp3": "Bass", "stem_other_mp3": "Keys and other", "click_song_mp3": "Click",
+                 "loop_mp3": "Loop"}
+        tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+            for k, label in names.items():
+                f = base / files[k] if k in files else None
+                if f is not None and not f.is_file():
+                    reload()
+                if f is not None and f.is_file():
+                    z.write(f, f"{title} - {label}.mp3")
+        tmp.close()
+        return FileResponse(tmp.name, media_type="application/zip", filename=f"{title} - stems.zip",
+                            background=BackgroundTask(lambda: os.unlink(tmp.name)))
 
     @app.get("/files/{job_id}/{path:path}")
     def get_file(job_id: str, path: str, download: str | None = None):

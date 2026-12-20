@@ -73,6 +73,13 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     presence = stem_presence(stems)
 
     progress("saving stems", 60)
+    stem_peaks = {}
+    for name in STEM_NAMES:
+        if name in stems:  # a small waveform outline for the app (64 bars, shared scale)
+            env = np.abs(stems[name]).max(0) if stems[name].ndim == 2 else np.abs(stems[name])
+            stem_peaks[name] = np.array([float(b.max()) if b.size else 0.0 for b in np.array_split(env, 64)])
+    top = max([v.max() for v in stem_peaks.values()] + [1e-9])
+    stem_peaks = {k: [round(float(x), 3) for x in (v / top) ** 0.6] for k, v in stem_peaks.items()}
     for name in STEM_NAMES:
         if name in stems:
             p = save_wav(out / "stems" / f"{name}.flac", stems[name])
@@ -137,7 +144,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "bpm": round(bpm, 2), "bpm_half": rh["bpm_half"], "bpm_double": rh["bpm_double"],
         "time_signature": "6/8" if meter == 2 else f"{meter}/4", "steady_tempo": steady,
         "tempo_drift_ms": rh["tempo_drift_ms"], "first_downbeat": round(first_db, 3),
-        "beat_tracker": rh["method"], "stem_levels": presence, "loop_peaks": loop_peaks,
+        "beat_tracker": rh["method"], "stem_levels": presence, "loop_peaks": loop_peaks, "stem_peaks": stem_peaks,
         "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
         "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
     }

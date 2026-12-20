@@ -1,3 +1,4 @@
+import uuid
 """End-to-end test of the web API: upload -> processing -> status -> downloads.
 Processing uses synthetic stems so no GPU or model download is needed."""
 import io
@@ -91,3 +92,19 @@ def test_daily_limit_and_cleanup(setup):
         store[i] = {**store[i], "created": 0}
     assert cleanup(data, store) == 2
     assert client.get(f"/api/jobs/{ids[0]}").json()["status"] == "deleted"
+
+
+
+def test_zip_and_peaks(setup):
+    import io, zipfile
+    client, store, data, mix = setup
+    job_id = client.post("/api/jobs", files={"file": ("My Song.wav", mix, "audio/wav")}).json()["jobId"]
+    j = client.get(f"/api/jobs/{job_id}").json()
+    peaks = j["report"]["stem_peaks"]
+    assert set(peaks) >= {"vocals", "drums", "bass", "other"} and all(len(v) == 64 for v in peaks.values())
+    assert max(max(v) for v in peaks.values()) > 0.99
+    z = client.get(j["urls"]["all_zip"])
+    assert z.status_code == 200 and "stems.zip" in z.headers["content-disposition"]
+    names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
+    assert "My Song - Vocals.mp3" in names and "My Song - Click.mp3" in names, names
+    assert client.get(f"/files/{uuid.uuid4().hex}/all.zip").status_code == 404

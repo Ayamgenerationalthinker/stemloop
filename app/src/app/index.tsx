@@ -4,7 +4,7 @@ import { router, Redirect } from "expo-router";
 import { useAuth, refresh, songsLeft } from "@/auth";
 import Home from "@/screens/Home";
 import Ring from "@/components/Ring";
-import Logo from "@/components/Logo";
+import TopBar from "@/components/TopBar";
 import { C, F } from "@/theme";
 import { uploadSong, Picked } from "@/api";
 import { saveRecent } from "@/recent";
@@ -39,14 +39,14 @@ export default function Index() {
   if (!auth.token) return <Redirect href="/signin" />;
   if (uploading) {
     return (
-      <View style={{ flex: 1, paddingHorizontal: 24, paddingTop: 24, paddingBottom: 28 }}>
-        <View style={{ alignItems: "center" }}><Logo /></View>
-        <View style={{ marginTop: 70, alignItems: "center", gap: 28 }}>
+      <View style={{ flex: 1 }}>
+        <TopBar />
+        <View style={{ flex: 1, alignItems: "center", paddingTop: 56, paddingHorizontal: 24 }}>
           <Ring pct={uploading.pct} sub="uploading" />
-          <View style={{ alignItems: "center" }}>
-            <Text numberOfLines={1} style={{ fontFamily: F.bold, fontSize: 22, letterSpacing: -0.4, color: C.ink }}>{uploading.name.replace(/\.[^.]+$/, "")}</Text>
-            <Text style={{ marginTop: 6, fontFamily: F.regular, fontSize: 15, color: C.muted }}>Uploading the song</Text>
-          </View>
+          <Text numberOfLines={2} style={{ marginTop: 26, textAlign: "center", fontFamily: F.bold, fontSize: 24, letterSpacing: -0.5, color: C.ink }}>
+            {uploading.name.replace(/\.[^.]+$/, "")}
+          </Text>
+          <Text style={{ marginTop: 6, fontFamily: F.regular, fontSize: 15, color: C.muted }}>Uploading the song</Text>
         </View>
       </View>
     );

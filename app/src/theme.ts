@@ -21,3 +21,17 @@ export const F = {
 };
 
 export const MAX_W = 480; // phone-width column, also on desktop web
+
+export const WIDE = 900; // from here on the web gets the two-column layout
+
+// one colour per part, the same everywhere (artwork, results, song list)
+export const STEM = {
+  vocals: { title: "Vocals", note: "Lead and backing vocals", color: "#5B6BFF" },
+  instrumental: { title: "Instrumental", note: "Everything except the vocals", color: "#15161C" },
+  drums: { title: "Drums", note: "Kit and percussion", color: "#2E44F0" },
+  bass: { title: "Bass", note: "Bass guitar and low synths", color: "#D99A1E" },
+  other: { title: "Keys and other", note: "Keys, guitars, horns, pads", color: "#139E8C" },
+} as const;
+export type StemKey = keyof typeof STEM;
+export const STEM_ORDER: StemKey[] = ["vocals", "instrumental", "drums", "bass", "other"];
+export const tint = (hex: string, a = 0.22) => hex + Math.round(a * 255).toString(16).padStart(2, "0");
