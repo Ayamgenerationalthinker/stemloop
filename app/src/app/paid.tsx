@@ -16,7 +16,7 @@ export default function Paid() {
     let stop = false;
     (async () => {
       await boot();
-      if (!token()) return setState({ text: "Payment received. Go back to the StemLoop app; your songs are added there." });
+      if (!token()) return setState({ text: "Payment received. Go back to the Unmix app; your songs are added there." });
       if (!ref) return setState({ text: "No payment to check." });
       for (let i = 0; i < 6 && !stop; i++) {
         try {

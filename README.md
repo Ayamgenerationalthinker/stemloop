@@ -1,4 +1,4 @@
-# StemLoop
+# Unmix (formerly StemLoop)
 
 Upload a song and get:
 

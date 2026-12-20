@@ -105,7 +105,7 @@ export default function JobScreen() {
 
   const share = async () => {
     const link = Platform.OS === "web" ? window.location.href : `${API}/job/${id}`;
-    try { await Share.share({ message: `${title}: stems on StemLoop ${link}` }); } catch {}
+    try { await Share.share({ message: `${title}: stems on Unmix ${link}` }); } catch {}
   };
 
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));

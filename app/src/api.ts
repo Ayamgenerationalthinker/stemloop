@@ -42,7 +42,7 @@ export function uploadSong(song: Picked, onProgress: (pct: number) => void, auth
 export async function getJob(id: string): Promise<Job> {
   const r = await fetch(`${API}/api/jobs/${id}`);
   if (r.status === 404) throw new Error("This song is no longer available.");
-  if (!r.ok) throw new Error("Couldn't reach StemLoop. Retrying…");
+  if (!r.ok) throw new Error("Couldn't reach Unmix. Retrying…");
   return r.json();
 }
 
