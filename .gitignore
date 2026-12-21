@@ -8,3 +8,6 @@ __pycache__/
 *.mp3
 app/dist/
 app/.expo/
+
+# the app's own sounds are part of the app
+!app/assets/sounds/*.wav
