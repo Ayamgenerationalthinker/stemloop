@@ -39,3 +39,27 @@ def test_results_have_key_and_beats(tmp_path):
     r = json.loads((tmp_path / "out" / "report.json").read_text())
     assert r["key"] and r["key"].split()[1] in ("major", "minor")
     assert len(r["beats"]) > 20 and r["downbeats"] and r["meter"] in (2, 3, 4)
+    assert isinstance(r["chords"], list)
+
+
+def test_chords_follow_a_progression():
+    from pipeline.chords import detect_chords, SHARPS
+    sr, bpm = 44100, 100
+    beat = 60 / bpm
+    def tone(f, d):
+        t = np.arange(int(sr * d)) / sr
+        return sum(np.sin(2 * np.pi * f * h * t) * (0.6 ** h) for h in (1, 2, 3))
+    def chord(r, q, d):
+        return sum(tone(220 * 2 ** ((r + s - 9) / 12), d) for s in ([0, 4, 7] if q == "" else [0, 3, 7]))
+    seq = [(7, ""), (4, "m"), (0, ""), (2, "")] * 3          # G Em C D
+    h = np.concatenate([chord(r, q, 4 * beat) for r, q in seq])
+    out = detect_chords(h, sr, np.arange(0, len(h) / sr - 0.01, beat), key="G major")
+    assert [c for _, _, c in out][:4] == ["G", "Em", "C", "D"]
+    assert len(out) == len(seq)
+    assert out[0][0] == 0 and abs(out[1][0] - 4 * beat) < 0.05
+
+
+def test_flat_keys_spell_with_flats():
+    from pipeline.chords import note_names
+    assert note_names("Eb major")[10] == "Bb" and note_names("E major")[10] == "A#"
+    assert note_names("G minor")[3] == "Eb"

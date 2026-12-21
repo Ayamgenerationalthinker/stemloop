@@ -34,6 +34,30 @@ def job_dir(data_dir, job_id):
     return Path(data_dir) / "jobs" / job_id
 
 
+def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
+    """Worker side: a key change ("pitch") or a mix download ("export") for a finished song."""
+    from . import render
+    reload()
+    key = params["key"]
+    try:
+        job = store[job_id]
+        files = job["report"]["files"]
+        out = job_dir(data_dir, job_id) / "out"
+        if kind == "pitch":
+            made = render.render_pitch(out, files, params["semitones"])
+            result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
+        else:
+            title = Path(job.get("filename", "song")).stem
+            rel = render.render_export(out, files, params["gains"], params["semitones"], params["speed"], title)
+            result = {"status": "done", "url": f"/files/{job_id}/{rel}"}
+        commit()
+    except Exception as e:
+        print("render failed", kind, job_id, traceback.format_exc())
+        result = {"status": "error", "error": str(e) if isinstance(e, ValueError) else "That didn't work. Try again."}
+    store[key] = {**result, "updated": time.time()}
+    return result
+
+
 def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop, on_fail=None):
     """Worker side: process one uploaded song and record the result in `store`."""
     reload()
@@ -102,7 +126,7 @@ def _minutes(path):
 
 
 def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, daily_limit=None,
-               accounts=None, paystack=None, webhook_secret=""):
+               accounts=None, paystack=None, webhook_secret="", spawn_render=None):
     data_dir = Path(data_dir)
     daily_limit = int(daily_limit or os.environ.get("DAILY_LIMIT", 20))  # abuse guard per network
     from .accounts import AuthError, public, packs as get_packs
@@ -242,6 +266,81 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if download:
             kw["filename"] = re.sub(r'[\\/:*?"<>|]', "", download)[:150] or target.name
         return FileResponse(target, **kw)
+
+    # ------------------------------------------------------------ key change and mix download
+    from . import render as R
+
+    def done_job(job_id):
+        if not UUID_RE.match(job_id):
+            raise HTTPException(400, "Bad job id.")
+        job = store.get(job_id)
+        if not job or job.get("status") != "done" or not job.get("report"):
+            raise HTTPException(404, "That song isn't ready.")
+        return job
+
+    def task(key, kind, job_id, params):
+        """Start a render unless it's done or already running; return its record."""
+        rec = store.get(key)
+        if rec and (rec["status"] == "done" or (rec["status"] == "working" and time.time() - rec["updated"] < 15 * 60)):
+            return rec
+        rec = {"status": "working", "updated": time.time()}
+        store[key] = rec
+        try:
+            (spawn_render or (lambda *a: None))(kind, job_id, {**params, "key": key})
+        except Exception:
+            rec = {"status": "error", "error": "The audio server is busy. Try again shortly.", "updated": time.time()}
+            store[key] = rec
+        return store.get(key) or rec
+
+    def public_task(rec):
+        return {k: v for k, v in rec.items() if k != "updated"}
+
+    @app.post("/api/jobs/{job_id}/pitch")
+    def pitch_start(job_id: str, body: dict, request: Request):
+        need_user(request)
+        done_job(job_id)
+        try:
+            n = R.check_semitones(body.get("semitones", 0))
+        except (TypeError, ValueError) as e:
+            raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Bad key change.")
+        if n == 0:
+            return {"status": "done", "urls": {}}
+        return public_task(task(f"{job_id}:pitch:{n:+d}", "pitch", job_id, {"semitones": n}))
+
+    @app.get("/api/jobs/{job_id}/pitch/{n}")
+    def pitch_status(job_id: str, n: int):
+        rec = store.get(f"{job_id}:pitch:{n:+d}")
+        if not rec:
+            raise HTTPException(404, "Not started.")
+        return JSONResponse(public_task(rec), headers={"cache-control": "no-store"})
+
+    @app.post("/api/jobs/{job_id}/export")
+    def export_start(job_id: str, body: dict, request: Request):
+        user = need_user(request)
+        done_job(job_id)
+        try:
+            gains, n, speed = R.check_export(body.get("gains"), body.get("semitones", 0), body.get("speed", 1))
+        except (TypeError, ValueError) as e:
+            raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Bad mix settings.")
+        eid = R.export_id(gains, n, speed)
+        key = f"{job_id}:export:{eid}"
+        if not store.get(key):  # a fair-use guard on new exports only
+            day = f"exports:{user['id']}:{time.strftime('%Y-%m-%d', time.gmtime())}"
+            used = store.get(day, 0)
+            if used >= 60:
+                raise HTTPException(429, "You've made 60 downloads today. Try again tomorrow.")
+            store[day] = used + 1
+        rec = task(key, "export", job_id, {"gains": gains, "semitones": n, "speed": speed})
+        return {**public_task(rec), "id": eid}
+
+    @app.get("/api/jobs/{job_id}/export/{eid}")
+    def export_status(job_id: str, eid: str):
+        if not re.match(r"^[0-9a-f]{16}$", eid):
+            raise HTTPException(400, "Bad id.")
+        rec = store.get(f"{job_id}:export:{eid}")
+        if not rec:
+            raise HTTPException(404, "Not started.")
+        return JSONResponse({**public_task(rec), "id": eid}, headers={"cache-control": "no-store"})
 
     # ------------------------------------------------------------ accounts
     def auth_call(fn):

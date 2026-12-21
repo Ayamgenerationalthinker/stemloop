@@ -33,7 +33,7 @@ export const STEM = {
   guitar: { title: "Guitar", note: "Lead and rhythm guitar", color: "#E2574C" },
   piano: { title: "Piano and keys", note: "Piano, organ and keyboards", color: "#8A4FD8" },
   other: { title: "Keys and other", note: "Keys, guitars, horns, pads", color: "#139E8C" },
-  click: { title: "Click track", note: "On the beat, whole song", color: "#6E7382" },
+  click: { title: "Metronome", note: "A click on every beat, in time with the song", color: "#6E7382" },
 } as const;
 export type StemKey = keyof typeof STEM;
 export const STEM_ORDER: StemKey[] = ["vocals", "instrumental", "drums", "bass", "guitar", "piano", "other"];

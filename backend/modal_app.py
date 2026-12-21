@@ -37,6 +37,7 @@ def download_models():
 gpu_image = (
     modal.Image.debian_slim(python_version="3.13")
     .apt_install("ffmpeg")
+    .run_commands("ffmpeg -hide_banner -filters | grep -q rubberband")  # key changes need Rubber Band
     .pip_install(
         "torch", "torchaudio", "demucs==4.1.0", "librosa==1.1.0", "soundfile", "scipy", "numpy",
         "tqdm", "einops", "soxr", "rotary-embedding-torch", "beat-this", "audio-separator[gpu]",
@@ -85,6 +86,13 @@ def process_job(job_id: str):
     return run_job(DATA, jobs, job_id, process_fn, commit=volume.commit, reload=volume.reload, on_fail=refund)
 
 
+@app.function(image=gpu_image, cpu=6, memory=6144, volumes={DATA: volume}, timeout=20 * 60)
+def render_task(kind: str, job_id: str, params: dict):
+    """Key changes and mix downloads: ffmpeg + Rubber Band on CPU, no GPU needed."""
+    from backend.webapp import run_render
+    return run_render(DATA, jobs, kind, job_id, params, commit=volume.commit, reload=volume.reload)
+
+
 @app.function(image=web_image, volumes={DATA: volume}, timeout=10 * 60, secrets=secrets)
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app()
@@ -95,7 +103,8 @@ def web():
     wh = os.environ.get("PAYSTACK_WEBHOOK_SECRET", "")
     return create_app(DATA, jobs, spawn=lambda job_id: process_job.spawn(job_id),
                       reload=volume.reload, commit=volume.commit, site_dir=SITE,
-                      accounts=Accounts(users), paystack=_paystack(), webhook_secret="" if wh == "none" else wh)
+                      accounts=Accounts(users), paystack=_paystack(), webhook_secret="" if wh == "none" else wh,
+                      spawn_render=lambda kind, job_id, params: render_task.spawn(kind, job_id, params))
 
 
 @app.function(image=web_image, volumes={DATA: volume}, schedule=modal.Cron("17 3 * * *"))

@@ -108,3 +108,75 @@ def test_zip_and_peaks(setup):
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
     assert "My Song - Vocals.mp3" in names and "My Song - Click.mp3" in names, names
     assert client.get(f"/files/{uuid.uuid4().hex}/all.zip").status_code == 404
+
+
+def test_key_change_and_mix_download(tmp_path):
+    """A finished song: change key (parts rendered once, then cached) and download a custom mix."""
+    import subprocess
+    from backend.accounts import Accounts
+    from backend.webapp import run_render
+    from pipeline.process import process
+    from tests.synth import song
+    from pipeline.audio import save_wav
+    store, data = {}, tmp_path / "data"
+    stems, _ = song(bpm=96)
+    mix = tmp_path / "Song.wav"
+    save_wav(mix, sum(stems.values()))
+    from tests.test_pipeline import as_stems
+    st = as_stems(stems); st.pop("loop", None)
+    calls = []
+
+    def spawn_render(kind, job_id, params):
+        calls.append(kind)
+        run_render(data, store, kind, job_id, params)
+
+    app = create_app(data, store, spawn=lambda jid: run_job(data, store, jid, lambda s, o, p: process(s, o, stems=st, progress=p)),
+                     accounts=Accounts({}), spawn_render=spawn_render)
+    c = TestClient(app)
+    tok = c.post("/api/auth/signup", json={"name": "T", "email": "k@example.com", "password": "longpassword"}).json()["token"]
+    c.headers.update({"authorization": f"Bearer {tok}"})
+    jid = c.post("/api/jobs", files={"file": ("Song.wav", mix.read_bytes(), "audio/wav")}).json()["jobId"]
+    j = c.get(f"/api/jobs/{jid}").json()
+    assert j["status"] == "done"
+
+    # up 2 semitones: every mixer part rendered, click untouched
+    r = c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()
+    assert r["status"] == "done"
+    urls = r["urls"]
+    assert set(urls) >= {"stem_drums_mp3", "stem_bass_mp3", "stem_other_mp3"} and not any("click" in k for k in urls)
+    f = c.get(urls["stem_bass_mp3"])
+    assert f.status_code == 200 and len(f.content) > 10000
+    # the bass really moved up by about 2 semitones
+    import numpy as np, io, soundfile as sf
+    def pitch_of(raw):
+        p = tmp_path / "x.mp3"; p.write_bytes(raw); w = tmp_path / "x.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(p), "-ac", "1", "-ar", "22050", str(w)], check=True)
+        y, sr = sf.read(w)
+        spec = np.abs(np.fft.rfft(y)); freqs = np.fft.rfftfreq(len(y), 1 / sr)
+        band = (freqs > 30) & (freqs < 400)
+        return freqs[band][spec[band].argmax()]
+    orig = pitch_of(c.get(j["urls"]["stem_bass_mp3"]).content)
+    moved = pitch_of(f.content)
+    assert abs(12 * np.log2(moved / orig) - 2) < 0.4, (orig, moved)
+    # asking again doesn't render again
+    n = len(calls)
+    assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()["status"] == "done" and len(calls) == n
+    assert c.get(f"/api/jobs/{jid}/pitch/2").json()["status"] == "done"
+    assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 9}).status_code == 400
+
+    # a mix: drums and bass only, down 1, 80% speed, with the click
+    body = {"gains": {"drums": 0.9, "bass": 0.7, "click": 0.5, "vocals": 0}, "semitones": -1, "speed": 0.8}
+    e = c.post(f"/api/jobs/{jid}/export", json=body).json()
+    assert e["status"] == "done" and e["url"].endswith(".mp3")
+    m = c.get(e["url"])
+    assert m.status_code == 200
+    p = tmp_path / "mix.mp3"; p.write_bytes(m.content)
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)],
+                               capture_output=True, text=True).stdout)
+    assert abs(dur - j["report"]["duration_seconds"] / 0.8) < 1.5, dur      # slower song is longer
+    assert c.get(f"/api/jobs/{jid}/export/{e['id']}").json()["status"] == "done"
+    assert c.post(f"/api/jobs/{jid}/export", json={**body, "speed": 3}).status_code == 400
+    assert c.post(f"/api/jobs/{jid}/export", json={**body, "gains": {"drums": 0}}).status_code == 400
+    # signed out: no renders
+    c.headers.pop("authorization")
+    assert c.post(f"/api/jobs/{jid}/export", json=body).status_code == 401

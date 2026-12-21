@@ -10,6 +10,7 @@ export type Report = {
   time_signature: string; steady_tempo: boolean; warnings: string[];
   loop_peaks?: number[]; stem_peaks?: Record<string, number[]>; files: Record<string, string>;
   key?: string | null; key_confidence?: number | null; downbeats?: number[]; beats?: number[]; meter?: number;
+  chords?: [number, number, string][];
 };
 export type Job = {
   status: "queued" | "processing" | "done" | "error" | "deleted";

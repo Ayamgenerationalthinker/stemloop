@@ -2,7 +2,7 @@
 import sys, threading
 sys.path.insert(0, ".")
 import uvicorn
-from backend.webapp import create_app, run_job
+from backend.webapp import create_app, run_job, run_render
 from backend.accounts import Accounts, Paystack
 from pipeline.process import process
 from tests.synth import song
@@ -35,7 +35,11 @@ def spawn(jid):
     fn = lambda src, out, prog: process(src, out, stems=stems, progress=prog)
     threading.Thread(target=run_job, args=(data, store, jid, fn), daemon=True).start()
 
+def spawn_render(kind, job_id, params):
+    threading.Thread(target=run_render, args=(data, store, kind, job_id, params), daemon=True).start()
+
+
 app = create_app(data, store, spawn, site_dir="app/dist", daily_limit=50,
-                 accounts=Accounts({}), paystack=FakePaystack())
+                 accounts=Accounts({}), paystack=FakePaystack(), spawn_render=spawn_render)
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")

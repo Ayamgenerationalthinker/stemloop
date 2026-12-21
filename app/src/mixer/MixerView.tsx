@@ -1,59 +1,121 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, Pressable, ActivityIndicator } from "react-native";
-import { Mixer } from "@/mixer/engine";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { View, Text, Pressable, ActivityIndicator, ScrollView, Platform, Modal } from "react-native";
+import { Mixer, type MixState } from "@/mixer/engine";
+import { transposeChord, transposeKey, pretty } from "@/mixer/music";
 import Slider from "@/components/Slider";
+import InstrumentIcon from "@/components/InstrumentIcon";
 import { PlayIcon, PauseIcon, DownloadIcon } from "@/components/Icon";
+import { api } from "@/auth";
+import { fileUrl } from "@/api";
+import { download } from "@/download";
 import { C, F, tint } from "@/theme";
 
 export type Part = { key: string; title: string; note: string; color: string; url: string; peaks?: number[]; startGain?: number };
+type Song = { id: string; title: string; duration: number; bpm: number; meter: number; key?: string | null;
+  downbeats: number[]; chords: [number, number, string][] };
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const LOOP_BARS = [2, 4, 8];
+const SPEEDS = { min: 0.5, max: 1.5, step: 0.05 };
+const KEY_RANGE = 6;
 
-export default function MixerView({ parts, duration, downbeats, wide, onDownload, busy }:
-  { parts: Part[]; duration: number; downbeats: number[]; wide: boolean;
-    onDownload: (p: Part) => void; busy: string | null }) {
+export default function MixerView({ song, parts, wide, onDownload, busy }:
+  { song: Song; parts: Part[]; wide: boolean; onDownload: (p: Part) => void; busy: string | null }) {
   const mixer = useRef<Mixer | null>(null);
-  const [st, setSt] = useState({ ready: false, playing: false, time: 0, duration });
+  const [st, setSt] = useState<MixState>({ ready: false, playing: false, time: 0, duration: song.duration, counting: 0 });
   const [vol, setVol] = useState<Record<string, number>>(() => Object.fromEntries(parts.map((p) => [p.key, p.startGain ?? 0.85])));
   const [mute, setMute] = useState<Record<string, boolean>>({});
   const [solo, setSolo] = useState<Record<string, boolean>>({});
   const [loopBars, setLoopBars] = useState<number | null>(null);
-  const [loopStart, setLoopStart] = useState(0); // index into bars
+  const [loopStart, setLoopStart] = useState(0);
+  const [speed, setSpeed] = useState(1);
+  const [semi, setSemi] = useState(0);              // the key the person asked for
+  const [heard, setHeard] = useState(0);            // the key they are hearing now
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyErr, setKeyErr] = useState<string | null>(null);
+  const [countBars, setCountBars] = useState(0);
+  const [exportOpen, setExportOpen] = useState(false);
+  const pitched = useRef<Record<number, Record<string, string>>>({});
 
-  const urls = parts.map((p) => p.url).join("|");
+  // ---------- the engine
   useEffect(() => {
-    const m = new Mixer(parts.map((p) => ({ key: p.key, url: p.url, gain: p.startGain ?? 0.85 })), duration);
+    const m = new Mixer(parts.map((p) => ({ key: p.key, url: p.url, gain: p.startGain ?? 0.85 })), song.duration);
     m.onChange = setSt;
     mixer.current = m;
     return () => { m.dispose(); mixer.current = null; };
-  }, [urls]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [song.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // what each part should sound like: its slider, unless muted or another part is soloed
   const anySolo = Object.values(solo).some(Boolean);
-  useEffect(() => {
-    for (const p of parts) {
-      const g = mute[p.key] || (anySolo && !solo[p.key]) ? 0 : vol[p.key];
-      mixer.current?.setGain(p.key, g * g); // slider feels even across its range
-    }
-  }, [vol, mute, solo, anySolo, parts]);
+  const effGain = useCallback((k: string) => (mute[k] || (anySolo && !solo[k]) ? 0 : vol[k] * vol[k]), [mute, solo, anySolo, vol]);
+  useEffect(() => { for (const p of parts) mixer.current?.setGain(p.key, effGain(p.key)); }, [effGain, parts]);
+  useEffect(() => { mixer.current?.setRate(speed); }, [speed]);
 
-  // bars from the song's downbeats (falls back to 2-second steps)
+  // ---------- key change: the server renders every part in the new key once, then it's instant
+  const tracksFor = useCallback((n: number) => parts.map((p) => ({
+    key: p.key, gain: p.startGain ?? 0.85,
+    url: n !== 0 && pitched.current[n]?.[`stem_${p.key}_mp3`] ? fileUrl(pitched.current[n][`stem_${p.key}_mp3`]) : p.url,
+  })), [parts]);
+  const keyTicket = useRef(0);
+  const keyTimer = useRef<any>(null);
+  useEffect(() => () => { keyTicket.current++; clearTimeout(keyTimer.current); }, []);
+  const changeKey = (n: number) => {
+    setSemi(n);
+    setKeyErr(null);
+    const ticket = ++keyTicket.current;            // only the last tap counts
+    clearTimeout(keyTimer.current);
+    if (n === heard) { setKeyBusy(false); return; }
+    if (n === 0 || pitched.current[n]) {
+      mixer.current?.swap(tracksFor(n)); setHeard(n); setKeyBusy(false); return;
+    }
+    setKeyBusy(true);
+    keyTimer.current = setTimeout(async () => {   // wait for the last tap before asking the server
+      try {
+        let r = await api(`/api/jobs/${song.id}/pitch`, { method: "POST", body: JSON.stringify({ semitones: n }) });
+        while (ticket === keyTicket.current && r.status === "working") {
+          await new Promise((res) => setTimeout(res, 1500));
+          r = await api(`/api/jobs/${song.id}/pitch/${n}`);
+        }
+        if (ticket !== keyTicket.current) return;
+        if (r.status !== "done") throw new Error(r.error || "The key change didn't work. Try again.");
+        pitched.current[n] = r.urls;
+        mixer.current?.swap(tracksFor(n));
+        setHeard(n);
+      } catch (e: any) {
+        if (ticket === keyTicket.current) { setKeyErr(e.message); setSemi(heard); }
+      } finally {
+        if (ticket === keyTicket.current) setKeyBusy(false);
+      }
+    }, 600);
+  };
+
+  // ---------- bars and loop
   const bars = useMemo(() => {
-    const d = downbeats.filter((x) => x >= 0 && x < duration);
-    if (d.length < 4) return Array.from({ length: Math.ceil(duration / 2) }, (_, i) => i * 2);
+    const d = song.downbeats.filter((x) => x >= 0 && x < song.duration);
+    if (d.length < 4) return Array.from({ length: Math.ceil(song.duration / 2) }, (_, i) => i * 2);
     return d;
-  }, [downbeats, duration]);
-  const barEnd = (i: number) => (i < bars.length ? bars[i] : duration);
+  }, [song.downbeats, song.duration]);
+  const barEnd = (i: number) => (i < bars.length ? bars[i] : song.duration);
   const range: [number, number] | null = loopBars ? [bars[loopStart], barEnd(loopStart + loopBars)] : null;
   useEffect(() => { mixer.current?.setLoop(range); }, [range?.[0], range?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const barIndexAt = (t: number) => { let i = 0; while (i + 1 < bars.length && bars[i + 1] <= t) i++; return i; };
   const startLoop = (n: number) => {
-    setLoopStart((cur) => (loopBars ? cur : Math.min(barIndexAt(st.time), Math.max(0, bars.length - n))));
+    setLoopStart((cur) => (loopBars ? Math.min(cur, Math.max(0, bars.length - n)) : Math.min(barIndexAt(st.time), Math.max(0, bars.length - n))));
     setLoopBars(n);
   };
   const moveLoop = (by: number) => setLoopStart((i) => Math.max(0, Math.min(bars.length - (loopBars || 1), i + by)));
+
+  // ---------- play
+  const countIn = countBars ? { beats: countBars * song.meter, bpm: song.bpm, perBar: song.meter } : undefined;
+  const toggle = useCallback(() => mixer.current?.toggle(countIn), [countIn?.beats, song.bpm]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {                               // space bar plays and pauses on computers
+    if (Platform.OS !== "web") return;
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (e.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "BUTTON") { e.preventDefault(); toggle(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggle]);
 
   const mixPeaks = useMemo(() => {
     const ps = parts.filter((p) => p.peaks?.length).map((p) => p.peaks!);
@@ -61,24 +123,42 @@ export default function MixerView({ parts, duration, downbeats, wide, onDownload
     return ps[0].map((_, i) => Math.max(...ps.map((x) => x[i] || 0)));
   }, [parts]);
 
-  const d = st.duration || duration;
+  const d = st.duration || song.duration;
   const [w, setW] = useState(0);
   const seekAt = (x: number) => { if (w && d) mixer.current?.seek((x / w) * d); };
+  const nowKey = transposeKey(song.key, heard);
+  const wantKey = transposeKey(song.key, semi);
+  const busyPlay = !st.ready && !st.playing && !st.counting;
 
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 12 }}>
+      {song.chords.length ? (
+        <ChordLane chords={song.chords} time={st.time} semi={heard} keyName={nowKey} wide={wide}
+          onSeek={(t) => mixer.current?.seek(t)} />
+      ) : null}
+
       {/* transport */}
       <View style={{ borderRadius: 24, backgroundColor: C.card, padding: wide ? 20 : 16, gap: 14 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
-          <Pressable onPress={() => mixer.current?.toggle()} disabled={!st.ready && !st.playing}
-            accessibilityRole="button" accessibilityLabel={st.playing ? "Pause" : "Play all parts"}
-            style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: C.blue, alignItems: "center", justifyContent: "center", opacity: st.ready || st.playing ? 1 : 0.6 }}>
-            {!st.ready && !st.playing ? <ActivityIndicator color="#fff" /> : st.playing ? <PauseIcon color="#fff" /> : <PlayIcon color="#fff" />}
+          <Pressable onPress={toggle} disabled={busyPlay}
+            accessibilityRole="button" accessibilityLabel={st.playing || st.counting ? "Pause" : "Play all parts"}
+            style={({ pressed }) => ({ width: 60, height: 60, borderRadius: 30, backgroundColor: C.blue, alignItems: "center", justifyContent: "center",
+              opacity: busyPlay ? 0.6 : pressed ? 0.85 : 1 })}>
+            {busyPlay ? <ActivityIndicator color="#fff" /> : st.playing || st.counting ? <PauseIcon color="#fff" /> : <PlayIcon color="#fff" />}
           </Pressable>
           <View style={{ flex: 1 }}>
-            <Text style={{ fontFamily: F.bold, fontSize: 17, color: "#fff" }}>Mixer</Text>
-            <Text style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, color: C.cardMuted }}>
-              {st.ready ? `${fmt(st.time)} / ${fmt(d)}` : "Loading the parts…"}
+            {st.counting ? (
+              <Text accessibilityLiveRegion="polite" style={{ fontFamily: F.bold, fontSize: 30, color: "#fff", letterSpacing: -0.5 }}>
+                {`Count-in ${st.counting}`}
+              </Text>
+            ) : (
+              <Text style={{ fontFamily: F.bold, fontSize: 22, color: "#fff", letterSpacing: -0.3 }}>
+                {fmt(st.time)}<Text style={{ fontFamily: F.regular, fontSize: 15, color: C.cardMuted }}>{` / ${fmt(d)}`}</Text>
+              </Text>
+            )}
+            <Text style={{ marginTop: 3, fontFamily: F.regular, fontSize: 13, color: C.cardMuted }}>
+              {[nowKey ? pretty(nowKey) : null, `${Math.round(song.bpm * speed)} BPM`, speed !== 1 ? `${speed.toFixed(2)}x` : null]
+                .filter(Boolean).join("  ·  ")}
             </Text>
           </View>
         </View>
@@ -91,7 +171,7 @@ export default function MixerView({ parts, duration, downbeats, wide, onDownload
           accessibilityValue={{ min: 0, max: Math.round(d), now: Math.round(st.time), text: fmt(st.time) }}
           accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
           onAccessibilityAction={(e) => mixer.current?.seek(st.time + (e.nativeEvent.actionName === "increment" ? 10 : -10))}
-          style={{ height: 52, justifyContent: "center" }}>
+          style={[{ height: 52, justifyContent: "center" }, { cursor: "pointer" } as any]}>
           {range && d ? (
             <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: `${(range[0] / d) * 100}%`,
               width: `${((range[1] - range[0]) / d) * 100}%`, backgroundColor: "rgba(46,68,240,0.28)", borderRadius: 6,
@@ -119,21 +199,61 @@ export default function MixerView({ parts, duration, downbeats, wide, onDownload
             </View>
           ) : null}
         </View>
-        {loopBars ? (
+        {loopBars && range ? (
           <Text style={{ marginTop: -4, fontFamily: F.regular, fontSize: 12, color: C.cardMuted }}>
-            {`Bars ${loopStart + 1} to ${loopStart + loopBars}, ${fmt(range![0])} to ${fmt(range![1])}`}
+            {`Bars ${loopStart + 1} to ${loopStart + loopBars}, ${fmt(range[0])} to ${fmt(range[1])}`}
           </Text>
         ) : null}
       </View>
+
+      {/* practice controls: speed, key, count-in, download your mix */}
+      <View style={{ flexDirection: wide ? "row" : "column", gap: 10 }}>
+        <View style={{ flexDirection: "row", gap: 10, flex: wide ? 1 : undefined }}>
+          <Stepper label="Speed" value={`${speed.toFixed(2)}x`} sub={`${Math.round(song.bpm * speed)} BPM`}
+            canDown={speed > SPEEDS.min + 1e-6} canUp={speed < SPEEDS.max - 1e-6} changed={speed !== 1}
+            onDown={() => setSpeed((s) => Math.max(SPEEDS.min, Math.round((s - SPEEDS.step) * 100) / 100))}
+            onUp={() => setSpeed((s) => Math.min(SPEEDS.max, Math.round((s + SPEEDS.step) * 100) / 100))}
+            onReset={() => setSpeed(1)} />
+          <Stepper label="Key" value={semi === 0 ? "0" : semi > 0 ? `+${semi}` : `${semi}`}
+            sub={keyBusy ? "Changing…" : wantKey ? pretty(wantKey) : "Semitones"} busy={keyBusy}
+            canDown={semi > -KEY_RANGE} canUp={semi < KEY_RANGE} changed={semi !== 0}
+            onDown={() => changeKey(Math.max(-KEY_RANGE, semi - 1))} onUp={() => changeKey(Math.min(KEY_RANGE, semi + 1))}
+            onReset={() => changeKey(0)} />
+        </View>
+        <View style={{ flexDirection: "row", gap: 10, flex: wide ? 1 : undefined }}>
+          <View style={{ flex: 1, borderRadius: 18, borderWidth: 1, borderColor: C.line, padding: 12, gap: 8 }}>
+            <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted }}>Count-in</Text>
+            <View style={{ flexDirection: "row", gap: 6 }} accessibilityRole="radiogroup">
+              {[0, 1, 2].map((n) => (
+                <Pressable key={n} onPress={() => setCountBars(n)} accessibilityRole="radio" accessibilityState={{ checked: countBars === n }}
+                  accessibilityLabel={n ? `Count-in ${n} bar${n > 1 ? "s" : ""}` : "No count-in"}
+                  style={{ flex: 1, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center",
+                    backgroundColor: countBars === n ? C.ink : C.chip }}>
+                  <Text style={{ fontFamily: F.semibold, fontSize: 13, color: countBars === n ? "#fff" : C.ink }}>{n ? `${n} bar${n > 1 ? "s" : ""}` : "Off"}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+          <Pressable onPress={() => setExportOpen(true)} accessibilityRole="button" accessibilityLabel="Download your mix"
+            style={({ pressed, hovered }: any) => ({ width: wide ? 150 : 118, borderRadius: 18, backgroundColor: hovered || pressed ? "#E6E9FF" : "#EEF0FF",
+              padding: 12, justifyContent: "space-between" })}>
+            <DownloadIcon color={C.blue} size={20} />
+            <Text style={{ fontFamily: F.semibold, fontSize: 14, lineHeight: 18, color: C.blue }}>{"Download\nyour mix"}</Text>
+          </Pressable>
+        </View>
+      </View>
+      {keyErr ? <Text accessibilityLiveRegion="polite" style={{ fontFamily: F.semibold, fontSize: 13, color: C.danger }}>{keyErr}</Text> : null}
 
       {/* one row per part */}
       {parts.map((p) => {
         const off = mute[p.key] || (anySolo && !solo[p.key]);
         return (
           <View key={p.key} style={{ borderRadius: 20, borderWidth: 1, borderColor: solo[p.key] ? tint(p.color, 0.6) : C.line,
-            paddingVertical: 12, paddingHorizontal: 14, gap: 10, opacity: off ? 0.55 : 1 }}>
+            paddingVertical: 12, paddingHorizontal: 14, gap: 10, opacity: off ? 0.5 : 1 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: p.color }} />
+              <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: tint(p.color, 0.14), alignItems: "center", justifyContent: "center" }}>
+                <InstrumentIcon name={p.key} color={p.color} size={22} />
+              </View>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontFamily: F.semibold, fontSize: 16, color: C.ink }}>{p.title}</Text>
                 {wide ? <Text numberOfLines={1} style={{ marginTop: 1, fontFamily: F.regular, fontSize: 12, color: C.muted }}>{p.note}</Text> : null}
@@ -157,6 +277,173 @@ export default function MixerView({ parts, duration, downbeats, wide, onDownload
           </View>
         );
       })}
+
+      <ExportSheet key={exportOpen ? JSON.stringify([vol, mute, solo, semi, speed]) : "closed"} open={exportOpen} onClose={() => setExportOpen(false)} song={song} parts={parts}
+        gains={Object.fromEntries(parts.map((p) => [p.key, Math.round(effGain(p.key) * 1000) / 1000]))}
+        semi={semi} speed={speed} keyName={wantKey} />
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- chords
+
+function ChordLane({ chords, time, semi, keyName, wide, onSeek }:
+  { chords: [number, number, string][]; time: number; semi: number; keyName: string | null; wide: boolean; onSeek: (t: number) => void }) {
+  const PX = wide ? 30 : 24;                      // pixels per second
+  const scroller = useRef<any>(null);
+  const [vw, setVw] = useState(0);
+  const idx = Math.max(0, chords.findIndex(([s, e]) => time >= s && time < e));
+  const name = (c: string) => (c === "N" ? "–" : pretty(transposeChord(c, semi, keyName)));
+  const nextIdx = chords.findIndex(([s, , c], i) => i > idx && c !== "N");
+  // no-chord stretches (intros, breaks) stay short so the chords themselves fill the lane
+  const width = useCallback((s: number, e: number, c: string) => (c === "N" ? Math.min(72, Math.max(36, (e - s) * PX)) : Math.max(48, (e - s) * PX)), [PX]);
+  const xs = useMemo(() => { const a: number[] = []; let x = 0; for (const [s, e, c] of chords) { a.push(x); x += width(s, e, c) + 6; } return a; }, [chords, width]);
+  useEffect(() => {
+    if (vw) scroller.current?.scrollTo({ x: Math.max(0, xs[idx] - vw * 0.3), animated: true });
+  }, [idx, vw, xs]);
+  const cur = chords[idx];
+  const silent = !cur || cur[2] === "N";
+  const upNext = nextIdx > 0 ? name(chords[nextIdx][2]) : "–";
+  return (
+    <View style={{ borderRadius: 24, borderWidth: 1, borderColor: C.line, paddingVertical: 14, paddingLeft: 16, flexDirection: "row", alignItems: "center", gap: 14 }}>
+      <View style={{ width: wide ? 120 : 84 }} accessibilityLiveRegion="polite"
+        accessibilityLabel={silent ? `No chord, next ${upNext}` : `Chord ${name(cur[2])}`}>
+        <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted }}>{silent ? "Coming up" : "Chord"}</Text>
+        <Text numberOfLines={1} adjustsFontSizeToFit style={{ fontFamily: F.bold, fontSize: wide ? 44 : 36, lineHeight: wide ? 50 : 42, letterSpacing: -1.2,
+          color: silent ? "#B4B8C4" : C.ink }}>
+          {silent ? upNext : name(cur[2])}
+        </Text>
+        <Text numberOfLines={1} style={{ fontFamily: F.regular, fontSize: 12, color: C.muted }}>
+          {!silent && nextIdx > 0 ? `then ${upNext}` : " "}
+        </Text>
+      </View>
+      <ScrollView ref={scroller} horizontal showsHorizontalScrollIndicator={false} onLayout={(e) => setVw(e.nativeEvent.layout.width)}
+        contentContainerStyle={{ paddingRight: 16, gap: 6, alignItems: "center" }} style={{ flex: 1 }}>
+        {chords.map(([s, e, c], i) => {
+          const on = i === idx;
+          const n = c === "N";
+          return (
+            <Pressable key={`${s}-${i}`} onPress={() => onSeek(s + 0.01)} accessibilityRole="button"
+              accessibilityLabel={n ? `No chord at ${fmt(s)}` : `${name(c)} at ${fmt(s)}`}
+              style={{ width: width(s, e, c), height: 52, borderRadius: 12, justifyContent: "center", alignItems: n ? "center" : "flex-start",
+                paddingHorizontal: n ? 0 : 10, overflow: "hidden",
+                backgroundColor: on && !n ? C.blue : n ? "transparent" : C.chip,
+                borderWidth: n ? 1.5 : 0, borderStyle: "dashed", borderColor: on ? C.ink : "#D3D6DF" }}>
+              <Text numberOfLines={1} style={{ fontFamily: F.bold, fontSize: 16, color: on && !n ? "#fff" : n ? "#B4B8C4" : C.ink }}>{name(c)}</Text>
+              {on && !n ? (
+                <View pointerEvents="none" style={{ position: "absolute", left: 0, bottom: 0, height: 4, borderBottomLeftRadius: 12,
+                  width: `${Math.min(100, ((time - s) / (e - s)) * 100)}%`, backgroundColor: "rgba(255,255,255,0.7)" }} />
+              ) : null}
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- download your mix
+
+function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName }:
+  { open: boolean; onClose: () => void; song: Song; parts: Part[]; gains: Record<string, number>; semi: number; speed: number; keyName: string | null }) {
+  // a fresh sheet (and state) each time it opens with new settings: see the key on <ExportSheet>
+  const [state, setState] = useState<{ busy?: boolean; url?: string; error?: string }>({});
+  const on = parts.filter((p) => gains[p.key] > 0.001);
+
+  const make = async () => {
+    setState({ busy: true });
+    try {
+      let r = await api(`/api/jobs/${song.id}/export`, { method: "POST", body: JSON.stringify({ gains, semitones: semi, speed }) });
+      while (r.status === "working") {
+        await new Promise((res) => setTimeout(res, 1500));
+        r = await api(`/api/jobs/${song.id}/export/${r.id}`);
+      }
+      if (r.status !== "done") throw new Error(r.error || "That didn't work. Try again.");
+      setState({ url: r.url });
+      await download(fileUrl(r.url), `${song.title} - my mix.mp3`);
+    } catch (e: any) { setState({ error: e.message }); }
+  };
+
+  return (
+    <Modal visible={open} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable onPress={onClose} accessibilityLabel="Close" style={{ flex: 1, backgroundColor: "rgba(21,22,28,0.35)", justifyContent: "center", padding: 20 }}>
+        <Pressable onPress={() => {}} style={{ width: "100%", maxWidth: 440, alignSelf: "center", backgroundColor: C.bg, borderRadius: 24, padding: 22,
+          shadowColor: "#15161C", shadowOpacity: 0.2, shadowRadius: 30, shadowOffset: { width: 0, height: 12 }, elevation: 12 }}>
+          <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: 22, letterSpacing: -0.5, color: C.ink }}>Download your mix</Text>
+          <Text style={{ marginTop: 6, fontFamily: F.regular, fontSize: 14, lineHeight: 20, color: C.muted }}>
+            One MP3 with the parts and volumes you have now.
+          </Text>
+          <View style={{ marginTop: 16, gap: 8 }}>
+            {on.length ? on.map((p) => (
+              <View key={p.key} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                <InstrumentIcon name={p.key} color={p.color} size={18} />
+                <Text style={{ flex: 1, fontFamily: F.regular, fontSize: 14, color: C.ink }}>{p.title}</Text>
+                <Text style={{ fontFamily: F.semibold, fontSize: 13, color: C.muted }}>{`${Math.round(Math.sqrt(gains[p.key]) * 100)}%`}</Text>
+              </View>
+            )) : <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.danger }}>Turn up at least one part first.</Text>}
+          </View>
+          <View style={{ marginTop: 14, flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+            {[semi ? `Key ${semi > 0 ? "+" : ""}${semi}${keyName ? ` (${pretty(keyName)})` : ""}` : "Original key",
+              speed !== 1 ? `Speed ${speed.toFixed(2)}x` : "Original speed"].map((t) => (
+              <View key={t} style={{ height: 28, paddingHorizontal: 10, borderRadius: 14, backgroundColor: C.chip, justifyContent: "center" }}>
+                <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.ink }}>{t}</Text>
+              </View>
+            ))}
+          </View>
+          {state.error ? <Text style={{ marginTop: 14, fontFamily: F.semibold, fontSize: 13, color: C.danger }}>{state.error}</Text> : null}
+          <View style={{ marginTop: 20, flexDirection: "row", gap: 10 }}>
+            <Pressable onPress={onClose} accessibilityRole="button"
+              style={{ flex: 1, height: 50, borderRadius: 16, backgroundColor: C.chip, alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>{state.url ? "Done" : "Cancel"}</Text>
+            </Pressable>
+            <Pressable onPress={state.url ? () => download(fileUrl(state.url!), `${song.title} - my mix.mp3`) : make}
+              disabled={state.busy || !on.length} accessibilityRole="button" accessibilityLabel={state.url ? "Download again" : "Make MP3"}
+              style={{ flex: 1.4, height: 50, borderRadius: 16, backgroundColor: C.blue, opacity: !on.length ? 0.5 : 1,
+                alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 8 }}>
+              {state.busy ? <><ActivityIndicator color="#fff" /><Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#fff" }}>Making MP3…</Text></>
+                : <Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#fff" }}>{state.url ? "Download again" : "Make MP3"}</Text>}
+            </Pressable>
+          </View>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- small controls
+
+function Stepper({ label, value, sub, onDown, onUp, onReset, canDown, canUp, changed, busy }:
+  { label: string; value: string; sub: string; onDown: () => void; onUp: () => void; onReset: () => void;
+    canDown: boolean; canUp: boolean; changed: boolean; busy?: boolean }) {
+  const btn = (txt: string, f: () => void, ok: boolean, a11y: string) => (
+    <Pressable onPress={f} disabled={!ok} accessibilityRole="button" accessibilityLabel={a11y}
+      style={({ pressed, hovered }: any) => ({ width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center",
+        backgroundColor: pressed || hovered ? C.line : C.chip, opacity: ok ? 1 : 0.35 })}>
+      <Text style={{ fontFamily: F.bold, fontSize: 20, lineHeight: 22, color: C.ink }}>{txt}</Text>
+    </Pressable>
+  );
+  return (
+    <View style={{ flex: 1, borderRadius: 18, borderWidth: 1, borderColor: changed ? "#C9D0FF" : C.line,
+      backgroundColor: changed ? "#F7F8FF" : C.bg, padding: 12, gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted }}>{label}</Text>
+        {changed ? (
+          <Pressable onPress={onReset} accessibilityRole="button" accessibilityLabel={`Reset ${label.toLowerCase()}`} hitSlop={8}>
+            <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.blue }}>Reset</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        {btn("−", onDown, canDown, `${label} down`)}
+        <View style={{ flex: 1, alignItems: "center", minWidth: 0 }} accessibilityLiveRegion="polite">
+          {busy ? <ActivityIndicator size="small" color={C.blue} style={{ height: 26 }} />
+            : <Text style={{ fontFamily: F.bold, fontSize: 20, letterSpacing: -0.4, color: C.ink }}>{value}</Text>}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            <Text numberOfLines={1} style={{ fontFamily: busy ? F.semibold : F.regular, fontSize: 11, color: busy ? C.blue : C.muted }}>{sub}</Text>
+          </View>
+        </View>
+        {btn("+", onUp, canUp, `${label} up`)}
+      </View>
     </View>
   );
 }

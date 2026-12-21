@@ -102,6 +102,12 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         key = detect_key(harm, SR, bass) if not isinstance(harm, int) else None
     except Exception:
         key = None
+    from .chords import detect_chords
+    progress("finding the chords", 74)
+    try:
+        chords = detect_chords(harm, SR, rh["beats"], bass, key["key"] if key else None, duration) if not isinstance(harm, int) else []
+    except Exception:
+        chords = []
     first_db = float(rh["downbeats"][0])
     if steady:
         bar_len = meter * 60.0 / bpm
@@ -153,7 +159,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "beat_tracker": rh["method"], "stem_levels": presence, "loop_peaks": loop_peaks, "stem_peaks": stem_peaks,
         "key": key["key"] if key else None, "key_confidence": key["confidence"] if key else None,
         "beats": [round(float(b), 3) for b in rh["beats"]], "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
-        "meter": meter,
+        "meter": meter, "chords": chords,
         "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
         "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
     }

@@ -8,6 +8,7 @@ import { download } from "@/download";
 import Ring from "@/components/Ring";
 import Wave from "@/components/Wave";
 import MixerView from "@/mixer/MixerView";
+import InstrumentIcon from "@/components/InstrumentIcon";
 import TopBar from "@/components/TopBar";
 import { PlayIcon, PauseIcon, DownloadIcon, BackIcon } from "@/components/Icon";
 import { C, F, WIDE, STEM, STEM_ORDER } from "@/theme";
@@ -229,7 +230,9 @@ export default function JobScreen() {
 
           {/* mixer: every part together, each with its own volume */}
           <View style={{ marginTop: 26 }}>
-            <MixerView key={String(id)} wide={wide} busy={busy} duration={r.duration_seconds} downbeats={r.downbeats || []}
+            <MixerView key={String(id)} wide={wide} busy={busy}
+              song={{ id: String(id), title, duration: r.duration_seconds, bpm: r.bpm, meter: r.meter || Number(r.time_signature?.split("/")[0]) || 4,
+                key: r.key, downbeats: r.downbeats || [], chords: (r.chords || []) as [number, number, string][] }}
               parts={[
                 ...STEM_ORDER.filter((k) => k !== "instrumental" && u[`stem_${k}_mp3`]).map((k) => ({
                   key: k, color: STEM[k].color, url: fileUrl(u[`stem_${k}_mp3`]), peaks: r.stem_peaks?.[k],
@@ -237,15 +240,18 @@ export default function JobScreen() {
                   note: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Horns, strings, pads and the rest" : STEM[k].note,
                 })),
                 ...(u.click_song_mp3 ? [{ key: "click", color: STEM.click.color, url: fileUrl(u.click_song_mp3), title: STEM.click.title,
-                  note: `${Math.round(r.bpm)} BPM, whole song`, startGain: 0 }] : []),
+                  note: "A click on every beat, in time with the song", startGain: 0 }] : []),
               ]}
               onDownload={(p) => save(p.key, p.key === "click" ? u.click_song_mp3 : u[`stem_${p.key}_mp3`], `${title} - ${p.title}.mp3`)} />
           </View>
 
           {/* the instrumental is a ready-made mix of everything but the vocals: download only */}
           {u.stem_instrumental_mp3 ? (
-            <View style={{ marginTop: 10, borderRadius: 20, backgroundColor: "#F6F7FA", paddingVertical: 12, paddingHorizontal: 16,
+            <View style={{ marginTop: 10, borderRadius: 20, backgroundColor: "#F6F7FA", paddingVertical: 12, paddingHorizontal: 14,
               flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: C.bg, alignItems: "center", justifyContent: "center" }}>
+                <InstrumentIcon name="instrumental" color={C.ink} size={21} />
+              </View>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontFamily: F.semibold, fontSize: 16, color: C.ink }}>Instrumental</Text>
                 <Text style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, color: C.muted }}>The whole song without vocals, as one track</Text>

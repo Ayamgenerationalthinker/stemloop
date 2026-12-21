@@ -70,7 +70,15 @@ python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
   Without a key the site works and shows "Payments open soon".
 - The loop is switched off for now (`STEMLOOP_LOOP=1` turns it back on), so songs process faster.
 
-## Results page
+## Results page (the practice player)
+
+- Chords in time with the song (major/minor), with a "coming up" chord; tap a chord to jump there.
+- Speed 0.5x to 1.5x without changing the pitch (on the device), with the BPM updated.
+- Key change -6 to +6 semitones: every part is re-rendered on the server with ffmpeg's Rubber Band
+  (vocals keep their natural tone), once per key, then it's instant. Chords and the key follow.
+- Count-in of 1 or 2 bars before playback, at the song's tempo and the chosen speed.
+- Download your mix: one MP3 of the parts and volumes you set, in your key and speed.
+- Instrument icons for every part; space bar plays and pauses on computers.
 
 - Mixer: every part plays together with its own volume, mute and solo, plus a loop of 2, 4 or 8 bars.
 - The song's key, BPM and time signature. Guitar and piano become their own parts when they are really there
