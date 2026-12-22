@@ -19,7 +19,7 @@ import time
 # of audio each calendar month. Paid plans: unlimited for a month or a year.
 FREE_MINUTES = float(os.environ.get("FREE_MINUTES_PER_MONTH", 10))
 MAX_MINUTES = float(os.environ.get("MAX_MINUTES", 20))             # any song: up to 20 minutes
-PASS_CAP = int(os.environ.get("PASS_SONG_CAP", 150))               # fair use: songs per calendar month
+PASS_CAP = int(os.environ.get("PASS_SONG_CAP", 60))               # fair use: songs per calendar month
 UNKNOWN_MINUTES = 5.0                                              # if a file's length can't be read
 SESSION_DAYS = 30
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")

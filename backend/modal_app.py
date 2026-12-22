@@ -82,7 +82,8 @@ def _paystack():
 
 # Without a GPU this machine only coordinates: the heavy separation runs on the piece machines,
 # so it stays small (Modal bills what a machine reserves, even while it waits).
-@app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=None if GPU else 2.0, memory=None if GPU else 12288,
+# With a GPU, this machine separates the song itself, then analyses and saves the parts on its own cores.
+@app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=4.0 if GPU else 2.0, memory=16384 if GPU else 12288,
               timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=8)
 def process_job(job_id: str):
     from backend.webapp import run_job
@@ -91,7 +92,7 @@ def process_job(job_id: str):
 
     def process_fn(src, out_dir, progress):
         stems = None
-        if not GPU or quality == "basic":
+        if not GPU:
             try:
                 stems = parallel_separate(job_id, src, progress, quality)
             except Exception:  # never lose a song to the fast path: one big machine does it all

@@ -19,6 +19,7 @@ const PAY_WITH = ["MTN MoMo", "Telecel Cash", "AT Money", "Visa", "Mastercard"];
 const FAQ = [
   { q: "Does it renew by itself?", a: "No. You pay once for 30 days or a year. When it ends you go back to the free plan, and you can pay again any time." },
   { q: "Can I pay with mobile money?", a: "Yes. Paystack takes MTN MoMo, Telecel Cash, AT Money and cards. You'll confirm the payment on your phone." },
+  { q: "Is there a limit?", a: "Unlimited covers up to 60 songs a month, which is about 15 a week. The count starts again on the 1st of each month." },
   { q: "What if a song fails?", a: "A song that can't be processed isn't counted, on any plan." },
 ];
 
