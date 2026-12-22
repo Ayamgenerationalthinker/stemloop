@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, Pressable, ScrollView, Platform, useWindowDimensions } from "react-native";
+import { View, Text, Pressable, ScrollView, Platform, TextInput, useWindowDimensions } from "react-native";
 import { useFocusEffect, router } from "expo-router";
 import * as DocumentPicker from "expo-document-picker";
 import TopBar from "@/components/TopBar";
@@ -11,8 +11,8 @@ import type { Picked } from "@/api";
 
 type Song = { id: string; title: string; status: string; progress: number; bpm?: number | null; created: number };
 
-export default function Home({ onPick, onOpen, error }:
-  { onPick: (s: Picked) => void; onOpen: (id: string) => void; error?: string | null }) {
+export default function Home({ onPick, onLink, onOpen, error }:
+  { onPick: (s: Picked) => void; onLink: (url: string) => void; onOpen: (id: string) => void; error?: string | null }) {
   const auth = useAuth();
   const { width } = useWindowDimensions();
   const wide = width >= WIDE;
@@ -57,6 +57,7 @@ export default function Home({ onPick, onOpen, error }:
         hint={!auth.me ? "" : passActive(auth.me) ? `Unlimited is on. Songs up to ${auth.me.max_minutes} minutes.`
           : auth.me.welcome ? "Your first song is free, any length up to 20 minutes."
           : `${fmtMin(auth.me.free_minutes_left)} free minutes left this month.`} />
+      {out ? null : <LinkBox onAdd={onLink} />}
       {error ? <Text accessibilityLiveRegion="polite" style={{ marginTop: 14, fontFamily: F.semibold, fontSize: 14, lineHeight: 20, color: C.danger }}>{error}</Text> : null}
     </View>
   );
@@ -160,5 +161,33 @@ function SongRow({ s, first, wide, onOpen }: { s: Song; first: boolean; wide: bo
       </View>
       <Text style={{ fontFamily: F.regular, fontSize: 20, color: "#B4B8C4" }}>›</Text>
     </Pressable>
+  );
+}
+
+// Add a song from a share link: our server downloads it, so nothing is sent from the phone.
+function LinkBox({ onAdd }: { onAdd: (url: string) => void }) {
+  const [url, setUrl] = useState("");
+  const [focus, setFocus] = useState(false);
+  const ok = /\S+\.\S+/.test(url.trim());
+  const add = () => { if (ok) onAdd(url.trim()); };
+  return (
+    <View style={{ marginTop: 16 }}>
+      <Text nativeID="linkLabel" style={{ fontFamily: F.semibold, fontSize: 14, color: C.ink }}>Or add it from a link</Text>
+      <Text style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>
+        Google Drive, Dropbox or a link to the file. It saves your data: nothing is uploaded from your phone.
+      </Text>
+      <View style={{ marginTop: 10, flexDirection: "row", gap: 8 }}>
+        <TextInput value={url} onChangeText={setUrl} onSubmitEditing={add} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+          placeholder="https://drive.google.com/file/d/…" placeholderTextColor="#A3A8B5" autoCapitalize="none" autoCorrect={false}
+          keyboardType="url" returnKeyType="go" accessibilityLabel="Song link"
+          style={[{ flex: 1, height: 50, borderRadius: 14, borderWidth: 1.5, borderColor: focus ? C.blue : C.line, paddingHorizontal: 14,
+            fontFamily: F.regular, fontSize: 15, color: C.ink, backgroundColor: C.bg }, { outlineStyle: "none" } as any]} />
+        <Pressable onPress={add} disabled={!ok} accessibilityRole="button" accessibilityLabel="Add song from link"
+          style={({ pressed }) => ({ height: 50, paddingHorizontal: 20, borderRadius: 14, backgroundColor: C.ink, opacity: !ok ? 0.35 : pressed ? 0.85 : 1,
+            alignItems: "center", justifyContent: "center" })}>
+          <Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#fff" }}>Add</Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }

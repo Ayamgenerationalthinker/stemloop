@@ -111,6 +111,14 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         chords = detect_chords(harm, SR, rh["beats"], bass, key["key"] if key else None, duration) if not isinstance(harm, int) else []
     except Exception:
         chords = []
+    from .sections import detect_sections
+    try:
+        import librosa
+        ds = lambda x: librosa.resample(x, orig_sr=SR, target_sr=22050) if x is not None else None
+        sections = detect_sections(ds(to_mono(mix)), ds(to_mono(stems["vocals"])) if "vocals" in stems else None,
+                                   None if isinstance(harm, int) else ds(harm), 22050, rh["downbeats"], duration)
+    except Exception:
+        sections = []
     first_db = float(rh["downbeats"][0])
     if steady:
         bar_len = meter * 60.0 / bpm
@@ -163,7 +171,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "beat_tracker": rh["method"], "stem_levels": presence, "loop_peaks": loop_peaks, "stem_peaks": stem_peaks,
         "key": key["key"] if key else None, "key_confidence": key["confidence"] if key else None,
         "beats": [round(float(b), 3) for b in rh["beats"]], "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
-        "meter": meter, "chords": chords,
+        "meter": meter, "chords": chords, "sections": sections,
         "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
         "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
     }

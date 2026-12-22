@@ -18,7 +18,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 ALLOWED = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
@@ -126,7 +126,7 @@ def _minutes(path):
 
 
 def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, daily_limit=None,
-               accounts=None, paystack=None, webhook_secret="", spawn_render=None):
+               accounts=None, paystack=None, webhook_secret="", spawn_render=None, link_opener=None):
     data_dir = Path(data_dir)
     daily_limit = int(daily_limit or os.environ.get("DAILY_LIMIT", 20))  # abuse guard per network
     from .accounts import AuthError, public, packs as get_packs
@@ -181,7 +181,11 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(400, "The file is empty.")
 
-        minutes = _minutes(d / f"input{ext}")
+        return start_job(request, user, d, d / f"input{ext}", name, key, used)
+
+    def start_job(request, user, d, path, name, key, used):
+        job_id = d.name
+        minutes = _minutes(path)
         try:
             paid_with = accounts.charge_song(user, minutes)
         except AuthError as e:
@@ -189,7 +193,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(e.status, str(e))
         accounts.add_jobs(user, job_id)
         store[key] = used + 1
-        store[job_id] = {"status": "queued", "stage": "waiting for a GPU", "progress": 0,
+        store[job_id] = {"status": "queued", "stage": "starting", "progress": 1,
                          "filename": name, "created": time.time(), "updated": time.time(),
                          "uid": user["id"], "paid_with": paid_with}
         commit()
@@ -201,6 +205,31 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             accounts.refund_song(user["id"], paid_with)
             raise HTTPException(502, "The processing server is unavailable.")
         return {"jobId": job_id}
+
+    @app.post("/api/jobs/link")
+    def create_job_from_link(request: Request, body: dict = Body(...)):
+        """Add a song from a share link: our server downloads it, the phone sends nothing."""
+        from .fetchlink import LinkError, fetch
+        user = need_user(request)
+        url = str((body or {}).get("url") or "").strip()
+        if not url or len(url) > 2000:
+            raise HTTPException(400, "Paste a link to a song file.")
+        key = client_key(request)
+        used = store.get(key, 0)
+        if used >= daily_limit and not accounts.has_paid(user):
+            raise HTTPException(429, f"Daily limit reached ({daily_limit} songs). Try again tomorrow.")
+        job_id = uuid.uuid4().hex
+        d = job_dir(data_dir, job_id)
+        d.mkdir(parents=True, exist_ok=True)
+        try:
+            path, name = fetch(url, str(d / "input"), ALLOWED, MAX_BYTES, opener=link_opener)
+        except LinkError as e:
+            shutil.rmtree(d, ignore_errors=True)
+            raise HTTPException(400, str(e))
+        if _minutes(path) is None:
+            shutil.rmtree(d, ignore_errors=True)
+            raise HTTPException(400, "That file isn't a song we can read.")
+        return start_job(request, user, d, Path(path), name, key, used)
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str):

@@ -11,6 +11,7 @@ export type Report = {
   loop_peaks?: number[]; stem_peaks?: Record<string, number[]>; files: Record<string, string>;
   key?: string | null; key_confidence?: number | null; downbeats?: number[]; beats?: number[]; meter?: number;
   chords?: [number, number, string][];
+  sections?: { start: number; end: number; name: string; kind: string }[];
 };
 export type Job = {
   status: "queued" | "processing" | "done" | "error" | "deleted";

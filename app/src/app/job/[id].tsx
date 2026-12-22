@@ -231,7 +231,7 @@ export default function JobScreen() {
           <View style={{ marginTop: 26 }}>
             <MixerView key={String(id)} wide={wide} busy={busy} exportOpen={exportOpen} setExportOpen={setExportOpen} zipUrl={u.all_zip}
               song={{ id: String(id), title, duration: r.duration_seconds, bpm: r.bpm, meter: r.meter || Number(r.time_signature?.split("/")[0]) || 4,
-                key: r.key, downbeats: r.downbeats || [], chords: (r.chords || []) as [number, number, string][] }}
+                key: r.key, downbeats: r.downbeats || [], chords: (r.chords || []) as [number, number, string][], sections: r.sections || [] }}
               parts={[
                 ...STEM_ORDER.filter((k) => k !== "instrumental" && u[`stem_${k}_mp3`]).map((k) => ({
                   // listen to the light stream; older songs only have the full-quality MP3

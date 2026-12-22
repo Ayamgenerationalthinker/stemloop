@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, Pressable, ActivityIndicator, ScrollView, Platform, Modal } from "react-native";
 import { Mixer, type MixState } from "@/mixer/engine";
 import { transposeChord, transposeKey, pretty } from "@/mixer/music";
+import { Guitar, Piano } from "@/mixer/ChordShape";
 import Slider from "@/components/Slider";
 import InstrumentIcon from "@/components/InstrumentIcon";
 import { PlayIcon, PauseIcon, DownloadIcon } from "@/components/Icon";
@@ -12,7 +13,10 @@ import { C, F, tint } from "@/theme";
 
 export type Part = { key: string; title: string; note: string; color: string; url: string; peaks?: number[]; startGain?: number };
 type Song = { id: string; title: string; duration: number; bpm: number; meter: number; key?: string | null;
-  downbeats: number[]; chords: [number, number, string][] };
+  downbeats: number[]; chords: [number, number, string][]; sections?: Section[] };
+export type Section = { start: number; end: number; name: string; kind: string };
+const SECTION_COLORS: Record<string, string> = { intro: "#8E93A3", verse: "#2E44F0", chorus: "#E8553D", bridge: "#9B4DE0",
+  instrumental: "#14A37F", outro: "#8E93A3", part: "#2E44F0" };
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const LOOP_BARS = [2, 4, 8];
@@ -35,6 +39,11 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyErr, setKeyErr] = useState<string | null>(null);
   const [countBars, setCountBars] = useState(0);
+  const [custom, setCustom] = useState<[number, number] | null>(null);   // a part, or your own A to B
+  const [customName, setCustomName] = useState<string | null>(null);
+  const [pointA, setPointA] = useState<number | null>(null);
+  const [shape, setShape] = useState<"off" | "guitar" | "piano">("off");
+  const [capo, setCapo] = useState(0);
   const pitched = useRef<Record<number, Record<string, string>>>({});
 
   // ---------- the engine
@@ -95,10 +104,25 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
     return d;
   }, [song.downbeats, song.duration]);
   const barEnd = (i: number) => (i < bars.length ? bars[i] : song.duration);
-  const range: [number, number] | null = loopBars ? [bars[loopStart], barEnd(loopStart + loopBars)] : null;
+  const range: [number, number] | null = custom ?? (loopBars ? [bars[loopStart], barEnd(loopStart + loopBars)] : null);
   useEffect(() => { mixer.current?.setLoop(range); }, [range?.[0], range?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps
   const barIndexAt = (t: number) => { let i = 0; while (i + 1 < bars.length && bars[i + 1] <= t) i++; return i; };
+  const loopOff = () => { setLoopBars(null); setCustom(null); setCustomName(null); setPointA(null); };
+  const loopPart = (s: Section) => {
+    if (customName === s.name) return loopOff();
+    setLoopBars(null); setPointA(null); setCustom([s.start, s.end]); setCustomName(s.name);
+    mixer.current?.seek(s.start);
+  };
+  const tapAB = () => {                            // first tap marks A, second marks B
+    if (pointA === null || custom) { loopOff(); setPointA(st.time); return; }
+    const a = Math.min(pointA, st.time), b = Math.max(pointA, st.time);
+    setPointA(null);
+    if (b - a < 0.5) return;
+    setLoopBars(null); setCustom([a, b]); setCustomName("A–B");
+    mixer.current?.seek(a);
+  };
   const startLoop = (n: number) => {
+    setCustom(null); setCustomName(null); setPointA(null);
     setLoopStart((cur) => (loopBars ? Math.min(cur, Math.max(0, bars.length - n)) : Math.min(barIndexAt(st.time), Math.max(0, bars.length - n))));
     setLoopBars(n);
   };
@@ -133,8 +157,8 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
   return (
     <View style={{ gap: 12 }}>
       {song.chords.length ? (
-        <ChordLane chords={song.chords} time={st.time} semi={heard} keyName={nowKey} wide={wide}
-          onSeek={(t) => mixer.current?.seek(t)} />
+        <ChordLane chords={song.chords} time={st.time} semi={heard} keyName={nowKey} wide={wide} shape={shape} setShape={setShape}
+          capo={capo} setCapo={setCapo} onSeek={(t) => mixer.current?.seek(t)} />
       ) : null}
 
       {/* transport */}
@@ -176,6 +200,14 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
           accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
           onAccessibilityAction={(e) => mixer.current?.seek(st.time + (e.nativeEvent.actionName === "increment" ? 10 : -10))}
           style={[{ height: 52, justifyContent: "center" }, { cursor: "pointer" } as any]}>
+          {song.sections?.length && d ? song.sections.map((s, i) => (
+            <View key={i} pointerEvents="none" style={{ position: "absolute", bottom: 0, height: 3, borderRadius: 2,
+              left: `${(s.start / d) * 100}%`, width: `${((s.end - s.start) / d) * 100}%`,
+              backgroundColor: SECTION_COLORS[s.kind] || "#8E93A3", opacity: 0.9, borderRightWidth: 2, borderColor: C.card }} />
+          )) : null}
+          {pointA !== null && d ? (
+            <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, width: 2, backgroundColor: "#6B7DFF", left: `${(pointA / d) * 100}%` }} />
+          ) : null}
           {range && d ? (
             <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: `${(range[0] / d) * 100}%`,
               width: `${((range[1] - range[0]) / d) * 100}%`, backgroundColor: "rgba(46,68,240,0.28)", borderRadius: 6,
@@ -191,21 +223,48 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
             left: d ? `${Math.min(100, (st.time / d) * 100)}%` : 0 }} />
         </View>
 
-        {/* loop a section */}
+        {/* the parts of the song: tap one to repeat it */}
+        {song.sections?.length ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            {song.sections.map((s, i) => {
+              const now = st.time >= s.start && st.time < s.end;
+              const sel = customName === s.name;
+              return (
+                <Pressable key={i} onPress={() => loopPart(s)} accessibilityRole="button" accessibilityState={{ selected: sel }}
+                  accessibilityLabel={`${sel ? "Stop repeating" : "Repeat"} ${s.name}, ${fmt(s.start)} to ${fmt(s.end)}`}
+                  style={{ height: 40, paddingHorizontal: 12, borderRadius: 12, flexDirection: "row", alignItems: "center", gap: 8,
+                    backgroundColor: sel ? "#fff" : now ? "rgba(255,255,255,0.12)" : "transparent", borderWidth: 1, borderColor: sel ? "#fff" : C.cardLine }}>
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: SECTION_COLORS[s.kind] || "#8E93A3" }} />
+                  <Text style={{ fontFamily: F.semibold, fontSize: 13, color: sel ? C.ink : "#fff" }}>{s.name}</Text>
+                  <Text style={{ fontFamily: F.regular, fontSize: 12, color: sel ? C.muted : C.cardMuted }}>{fmt(s.start)}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
+        {/* loop: bars, or your own start and end */}
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <Text style={{ fontFamily: F.semibold, fontSize: 13, color: C.cardMuted, marginRight: 2 }}>Loop</Text>
-          <Chip on={!loopBars} label="Off" onPress={() => setLoopBars(null)} />
-          {LOOP_BARS.map((n) => <Chip key={n} on={loopBars === n} label={`${n} bars`} onPress={() => startLoop(n)} />)}
-          {loopBars ? (
+          <Chip on={!range && pointA === null} label="Off" onPress={loopOff} />
+          {LOOP_BARS.map((n) => <Chip key={n} on={loopBars === n && !custom} label={`${n} bars`} onPress={() => startLoop(n)} />)}
+          <Chip on={customName === "A–B" || pointA !== null} label={pointA !== null ? "Set B" : "A–B"} onPress={tapAB}
+            a11y={pointA !== null ? "Mark the end of the loop here" : "Mark the start of a loop here"} />
+          {loopBars && !custom ? (
             <View style={{ flexDirection: "row", gap: 6, marginLeft: "auto" }}>
               <Chip label="‹" onPress={() => moveLoop(-1)} a11y="Move loop back one bar" />
               <Chip label="›" onPress={() => moveLoop(1)} a11y="Move loop forward one bar" />
             </View>
           ) : null}
         </View>
-        {loopBars && range ? (
+        {pointA !== null ? (
+          <Text accessibilityLiveRegion="polite" style={{ marginTop: -4, fontFamily: F.regular, fontSize: 12, color: C.cardMuted }}>
+            {`Start marked at ${fmt(pointA)}. Play on and tap Set B where the loop should end.`}
+          </Text>
+        ) : range ? (
           <Text style={{ marginTop: -4, fontFamily: F.regular, fontSize: 12, color: C.cardMuted }}>
-            {`Bars ${loopStart + 1} to ${loopStart + loopBars}, ${fmt(range[0])} to ${fmt(range[1])}`}
+            {custom ? `Repeating ${customName === "A–B" ? "your loop" : customName}, ${fmt(range[0])} to ${fmt(range[1])}`
+              : `Bars ${loopStart + 1} to ${loopStart + (loopBars || 0)}, ${fmt(range[0])} to ${fmt(range[1])}`}
           </Text>
         ) : null}
       </View>
@@ -291,13 +350,17 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
 
 // ---------------------------------------------------------------- chords
 
-function ChordLane({ chords, time, semi, keyName, wide, onSeek }:
-  { chords: [number, number, string][]; time: number; semi: number; keyName: string | null; wide: boolean; onSeek: (t: number) => void }) {
+function ChordLane({ chords, time, semi, keyName, wide, onSeek, shape, setShape, capo, setCapo }:
+  { chords: [number, number, string][]; time: number; semi: number; keyName: string | null; wide: boolean; onSeek: (t: number) => void;
+    shape: "off" | "guitar" | "piano"; setShape: (s: "off" | "guitar" | "piano") => void; capo: number; setCapo: (n: number) => void }) {
   const PX = wide ? 30 : 24;                      // pixels per second
   const scroller = useRef<any>(null);
   const [vw, setVw] = useState(0);
   const idx = Math.max(0, chords.findIndex(([s, e]) => time >= s && time < e));
-  const name = (c: string) => (c === "N" ? "–" : pretty(transposeChord(c, semi, keyName)));
+  // with a capo, show the shapes the guitarist plays (the sound stays the same)
+  const shift = semi - (shape === "guitar" ? capo : 0);
+  const name = (c: string) => (c === "N" ? "–" : pretty(transposeChord(c, shift, keyName)));
+  const raw = (c: string) => transposeChord(c, shift, keyName);
   const nextIdx = chords.findIndex(([s, , c], i) => i > idx && c !== "N");
   // no-chord stretches (intros, breaks) stay short so the chords themselves fill the lane
   const width = useCallback((s: number, e: number, c: string) => (c === "N" ? Math.min(72, Math.max(36, (e - s) * PX)) : Math.max(48, (e - s) * PX)), [PX]);
@@ -308,8 +371,15 @@ function ChordLane({ chords, time, semi, keyName, wide, onSeek }:
   const cur = chords[idx];
   const silent = !cur || cur[2] === "N";
   const upNext = nextIdx > 0 ? name(chords[nextIdx][2]) : "–";
+  const shapeChord = !silent ? raw(cur[2]) : nextIdx > 0 ? raw(chords[nextIdx][2]) : null;
   return (
-    <View style={{ borderRadius: 24, borderWidth: 1, borderColor: C.line, paddingVertical: 14, paddingLeft: 16, flexDirection: "row", alignItems: "center", gap: 14 }}>
+    <View style={{ borderRadius: 24, borderWidth: 1, borderColor: C.line, paddingVertical: 14, gap: 12 }}>
+    <View style={{ paddingLeft: 16, flexDirection: "row", alignItems: "center", gap: 14 }}>
+      {shape !== "off" && shapeChord ? (
+        <View style={{ opacity: silent ? 0.45 : 1 }}>
+          {shape === "guitar" ? <Guitar chord={shapeChord} size={wide ? 1 : 0.85} /> : <Piano chord={shapeChord} size={wide ? 0.9 : 0.62} />}
+        </View>
+      ) : null}
       <View style={{ width: wide ? 120 : 84 }} accessibilityLiveRegion="polite"
         accessibilityLabel={silent ? `No chord, next ${upNext}` : `Chord ${name(cur[2])}`}>
         <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted }}>{silent ? "Coming up" : "Chord"}</Text>
@@ -342,6 +412,32 @@ function ChordLane({ chords, time, semi, keyName, wide, onSeek }:
           );
         })}
       </ScrollView>
+    </View>
+      <View style={{ paddingHorizontal: 16, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }} accessibilityRole="radiogroup">
+        <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted, marginRight: 4 }}>Shapes</Text>
+        {(["off", "guitar", "piano"] as const).map((k) => (
+          <Pressable key={k} onPress={() => setShape(k)} accessibilityRole="radio" accessibilityState={{ checked: shape === k }}
+            style={{ height: 30, paddingHorizontal: 12, borderRadius: 15, justifyContent: "center", backgroundColor: shape === k ? C.ink : C.chip }}>
+            <Text style={{ fontFamily: F.semibold, fontSize: 12, color: shape === k ? "#fff" : C.ink }}>{k === "off" ? "Off" : k === "guitar" ? "Guitar" : "Piano"}</Text>
+          </Pressable>
+        ))}
+        {shape === "guitar" ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+            <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted }}>Capo</Text>
+            <Pressable onPress={() => setCapo(Math.max(0, capo - 1))} disabled={capo === 0} accessibilityRole="button" accessibilityLabel="Capo down"
+              style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: C.chip, alignItems: "center", justifyContent: "center", opacity: capo === 0 ? 0.4 : 1 }}>
+              <Text style={{ fontFamily: F.bold, fontSize: 16, color: C.ink }}>−</Text>
+            </Pressable>
+            <Text accessibilityLiveRegion="polite" style={{ minWidth: 44, textAlign: "center", fontFamily: F.bold, fontSize: 13, color: C.ink }}>
+              {capo ? `Fret ${capo}` : "None"}
+            </Text>
+            <Pressable onPress={() => setCapo(Math.min(7, capo + 1))} disabled={capo === 7} accessibilityRole="button" accessibilityLabel="Capo up"
+              style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: C.chip, alignItems: "center", justifyContent: "center", opacity: capo === 7 ? 0.4 : 1 }}>
+              <Text style={{ fontFamily: F.bold, fontSize: 16, color: C.ink }}>+</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
