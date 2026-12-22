@@ -17,7 +17,7 @@ export type Report = {
 export type Job = {
   status: "queued" | "processing" | "done" | "error" | "deleted";
   stage?: string; progress: number; error?: string; filename: string;
-  report?: Report; urls: Record<string, string>;
+  report?: Report; urls: Record<string, string>; keep_days?: number;
 };
 
 export type Picked = { name: string; size?: number; uri: string; mimeType?: string; file?: File };

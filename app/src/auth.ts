@@ -2,8 +2,8 @@ import { useSyncExternalStore, useEffect } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { API } from "@/api";
 
-export type Me = { id: string; name: string; email: string; welcome: boolean; free_minutes_left: number;
-  free_minutes_per_month: number; max_minutes: number; credits: number;
+export type Me = { id: string; name: string; email: string; welcome: boolean; free_songs_left: number;
+  free_songs_per_month: number; free_max_minutes: number; max_minutes: number; credits: number;
   pass_until?: number | null; pass_plan?: string | null; pass_left?: number;
   songs_this_month?: number; member_since?: number;
   payments?: { ref: string; plan: string; amount_ghs: number; paid_at: number; until: number }[] };
@@ -82,14 +82,14 @@ export const passActive = (me: Me | null) => !!me?.pass_until && me.pass_until *
 export const passEnds = (me: Me | null) =>
   me?.pass_until ? new Date(me.pass_until * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
 export const canUpload = (me: Me | null) =>
-  !me || passActive(me) || me.welcome || me.free_minutes_left >= 0.5 || me.credits > 0;
+  !me || passActive(me) || me.welcome || me.free_songs_left > 0 || me.credits > 0;
 export const fmtMin = (m: number) => (Number.isInteger(m) ? String(m) : m.toFixed(1));
 // short label for the top bar
 export const planLabel = (me: Me | null) => {
   if (!me) return "";
   if (passActive(me)) return "Unlimited";
   if (me.welcome) return "1 free song";
-  if (me.free_minutes_left >= 0.5) return `${fmtMin(me.free_minutes_left)} free min left`;
+  if (me.free_songs_left > 0) return `${me.free_songs_left} free ${me.free_songs_left === 1 ? "song" : "songs"} left`;
   if (me.credits > 0) return `${me.credits} songs left`;
   return "Go Unlimited";
 };
@@ -97,7 +97,11 @@ export const planLabel = (me: Me | null) => {
 export const planSentence = (me: Me | null) => {
   if (!me) return "";
   if (passActive(me)) return `${me.pass_plan || "Unlimited"} plan, unlimited songs until ${passEnds(me)}.`;
-  if (me.welcome) return "Your first song is free, any length up to 20 minutes.";
-  if (me.free_minutes_left < 0.5) return "You've used this month's free minutes.";
-  return `${fmtMin(me.free_minutes_left)} of ${fmtMin(me.free_minutes_per_month)} free minutes left this month.`;
+  if (me.welcome) return "Your first song is free, with every part and tool.";
+  if (me.free_songs_left <= 0) return "You've used this month's free songs.";
+  return freeLine(me);
 };
+
+/** The free plan in one line: songs left, how long, what they get. */
+export const freeLine = (me: Me) =>
+  `${me.free_songs_left} of ${me.free_songs_per_month} free songs left this month, up to ${fmtMin(me.free_max_minutes)} minutes each, vocals and the rest.`;

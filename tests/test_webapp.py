@@ -30,7 +30,7 @@ def setup(tmp_path):
 
     from backend.accounts import Accounts
     import backend.accounts as A
-    A.FREE_MINUTES = 10000
+    A.FREE_SONGS = 10000
     app = create_app(data, store, spawn=lambda jid: run_job(data, store, jid, process_fn), daily_limit=2,
                      accounts=Accounts({}))
     client = TestClient(app)
@@ -106,7 +106,9 @@ def test_zip_and_peaks(setup):
     z = client.get(j["urls"]["all_zip"])
     assert z.status_code == 200 and "stems.zip" in z.headers["content-disposition"]
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
-    assert "My Song - Vocals.mp3" in names and "My Song - Metronome.mp3" in names, names
+    tag = f"({round(j['report']['bpm'])} BPM - {j['report']['key']})"
+    assert f"My Song - Vocals {tag}.mp3" in names and f"My Song - Metronome {tag}.mp3" in names, names
+    assert "My Song - Tempo map.mid" in names and "Read me.txt" in names
     assert client.get(f"/files/{uuid.uuid4().hex}/all.zip").status_code == 404
 
 

@@ -39,3 +39,14 @@ export function transposeChord(chord: string, n: number, key: string | null): st
 
 /** Display: "Bb" -> "B♭", "F#m" -> "F♯m". */
 export const pretty = (s: string) => s.replace(/([A-G])b/g, "$1♭").replace(/#/g, "♯");
+
+const DEGREES = ["1", "♭2", "2", "♭3", "3", "4", "♯4", "5", "♭6", "6", "♭7", "7"];
+/** A chord as a Nashville number in a key: Gb in Db major → 4, Bbm → 6m. */
+export function toNumber(chord: string, key: string | null | undefined): string {
+  const m = /^([A-G][#b]?)(.*)$/.exec(chord);
+  const k = key ? /^([A-G][#b]?)/.exec(key) : null;
+  if (!m || !k) return chord;
+  const r = noteIndex(m[1]), t = noteIndex(k[1]);
+  if (r < 0 || t < 0) return chord;
+  return DEGREES[(r - t + 12) % 12] + m[2];
+}

@@ -33,7 +33,7 @@ class FakePaystack(Paystack):
 def test_signup_login_rules():
     a = Accounts({})
     tok, me = a.signup("Ama", "Ama@Example.com", "longpassword")
-    assert me["email"] == "ama@example.com" and me["welcome"] and me["free_minutes_left"] == A.FREE_MINUTES
+    assert me["email"] == "ama@example.com" and me["welcome"] and me["free_songs_left"] == A.FREE_SONGS
     assert a.user_for(tok)["name"] == "Ama"
     with pytest.raises(AuthError):
         a.signup("Ama", "ama@example.com", "anotherpass")  # duplicate
@@ -62,20 +62,23 @@ def test_login_attempt_limit():
     assert e.value.status == 429
 
 
-def test_first_song_free_then_minutes_and_refunds():
+def test_first_song_free_then_free_songs_and_refunds():
     a = Accounts({})
     tok, _ = a.signup("Ama", "ama@example.com", "longpassword")
     u = a.user_for(tok)
-    assert a.charge_song(u, minutes=12) == "welcome"          # first song: free, any length
+    assert a.charge_song(u, minutes=12) == "welcome"          # first song: everything, any length up to 20
     assert not A.public(a.user_for(tok))["welcome"]
-    assert a.charge_song(u, minutes=4) == "free:4.0"
-    assert a.charge_song(u, minutes=3.5) == "free:3.5"
-    assert A.public(a.user_for(tok))["free_minutes_left"] == 2.5
-    with pytest.raises(AuthError) as e:                       # 3 minutes > 2.5 left
+    with pytest.raises(AuthError) as e:                       # free songs have a length limit
+        a.charge_song(u, minutes=A.FREE_SONG_MAX + 1)
+    assert e.value.status == 402 and "Unlimited" in str(e.value)
+    for _ in range(A.FREE_SONGS):
+        assert a.charge_song(u, minutes=4) == "free:song"
+    assert A.public(a.user_for(tok))["free_songs_left"] == 0
+    with pytest.raises(AuthError) as e:
         a.charge_song(u, minutes=3)
-    assert e.value.status == 402 and "2.5 free minutes" in str(e.value)
-    a.refund_song(u["id"], "free:3.5")                       # a failed song gives its minutes back
-    assert a.charge_song(u, minutes=3) == "free:3.0"
+    assert e.value.status == 402 and "free songs" in str(e.value)
+    a.refund_song(u["id"], "free:song")                      # a failed song is given back
+    assert a.charge_song(u, minutes=3) == "free:song"
     a.refund_song(u["id"], "welcome")
     assert A.public(a.user_for(tok))["welcome"]
     with pytest.raises(AuthError):
@@ -139,14 +142,14 @@ def test_api_flow(tmp_path):
     H = {"authorization": f"Bearer {tok}"}
     me = c.get("/api/me", headers=H).json()
     assert me["me"]["welcome"] and me["payments"] and [p["id"] for p in me["packs"]] == ["month", "year"]
-    # 5-minute songs: first song free, then 10 free minutes = 2 more
-    for _ in range(3):
+    # first song, then the free songs of the month
+    for _ in range(1 + A.FREE_SONGS):
         assert c.post("/api/jobs", files={"file": song}, headers=H).status_code == 200
-    for j in spawned:                                            # those finished
-        store[j] = {**store[j], "status": "done"}
+        for j in spawned:                                        # each one finished
+            store[j] = {**store[j], "status": "done"}
     r = c.post("/api/jobs", files={"file": song}, headers=H)
-    assert r.status_code == 402 and "free minutes" in r.json()["detail"]
-    assert len(c.get("/api/my/jobs", headers=H).json()["jobs"]) == 3
+    assert r.status_code == 402 and "free songs" in r.json()["detail"]
+    assert len(c.get("/api/my/jobs", headers=H).json()["jobs"]) == 1 + A.FREE_SONGS
     # go yearly
     start = c.post("/api/pay/start", json={"pack": "year"}, headers=H).json()
     ps.results[start["reference"]] = {"status": "success", "amount": 39900, "currency": "GHS"}

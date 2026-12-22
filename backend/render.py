@@ -25,7 +25,9 @@ def _shift(semitones, speed=1.0, vocals=False):
     opts = [f"pitch={ratio(semitones):.6f}", f"tempo={speed:.4f}", "pitchq=quality", "channels=together"]
     if vocals:
         opts.append("formant=preserved")
-    return "rubberband=" + ":".join(opts)
+    # ffmpeg's Rubber Band filter mis-reads 32-bit integer input (how 24-bit FLAC decodes): hand it 16-bit.
+    # The results are AAC and MP3, so nothing audible is lost.
+    return "aformat=sample_fmts=s16,rubberband=" + ":".join(opts)
 
 
 def check_semitones(n):

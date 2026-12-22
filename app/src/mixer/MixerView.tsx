@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, Pressable, ActivityIndicator, ScrollView, Platform, Modal } from "react-native";
 import { Mixer, type MixState } from "@/mixer/engine";
-import { transposeChord, transposeKey, pretty } from "@/mixer/music";
+import { transposeChord, transposeKey, pretty, toNumber } from "@/mixer/music";
 import { Guitar, Piano } from "@/mixer/ChordShape";
 import Slider from "@/components/Slider";
 import InstrumentIcon from "@/components/InstrumentIcon";
@@ -44,6 +44,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
   const [pointA, setPointA] = useState<number | null>(null);
   const [shape, setShape] = useState<"off" | "guitar" | "piano">("off");
   const [capo, setCapo] = useState(0);
+  const [numbers, setNumbers] = useState(false);          // Nashville numbers instead of chord names
   const pitched = useRef<Record<number, Record<string, string>>>({});
 
   // ---------- the engine
@@ -158,7 +159,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
     <View style={{ gap: 12 }}>
       {!basic && song.chords.length ? (
         <ChordLane chords={song.chords} time={st.time} semi={heard} keyName={nowKey} wide={wide} shape={shape} setShape={setShape}
-          capo={capo} setCapo={setCapo} onSeek={(t) => mixer.current?.seek(t)} />
+          capo={capo} setCapo={setCapo} numbers={numbers} setNumbers={setNumbers} onSeek={(t) => mixer.current?.seek(t)} />
       ) : null}
 
       {/* transport */}
@@ -351,16 +352,18 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
 
 // ---------------------------------------------------------------- chords
 
-function ChordLane({ chords, time, semi, keyName, wide, onSeek, shape, setShape, capo, setCapo }:
+function ChordLane({ chords, time, semi, keyName, wide, onSeek, shape, setShape, capo, setCapo, numbers, setNumbers }:
   { chords: [number, number, string][]; time: number; semi: number; keyName: string | null; wide: boolean; onSeek: (t: number) => void;
-    shape: "off" | "guitar" | "piano"; setShape: (s: "off" | "guitar" | "piano") => void; capo: number; setCapo: (n: number) => void }) {
+    shape: "off" | "guitar" | "piano"; setShape: (s: "off" | "guitar" | "piano") => void; capo: number; setCapo: (n: number) => void;
+    numbers: boolean; setNumbers: (b: boolean) => void }) {
   const PX = wide ? 30 : 24;                      // pixels per second
   const scroller = useRef<any>(null);
   const [vw, setVw] = useState(0);
   const idx = Math.max(0, chords.findIndex(([s, e]) => time >= s && time < e));
   // with a capo, show the shapes the guitarist plays (the sound stays the same)
   const shift = semi - (shape === "guitar" ? capo : 0);
-  const name = (c: string) => (c === "N" ? "–" : pretty(transposeChord(c, shift, keyName)));
+  // numbers follow the key you hear; a capo changes the shapes, not the numbers
+  const name = (c: string) => (c === "N" ? "–" : numbers ? toNumber(transposeChord(c, semi, keyName), keyName) : pretty(transposeChord(c, shift, keyName)));
   const raw = (c: string) => transposeChord(c, shift, keyName);
   const nextIdx = chords.findIndex(([s, , c], i) => i > idx && c !== "N");
   // no-chord stretches (intros, breaks) stay short so the chords themselves fill the lane
@@ -415,6 +418,11 @@ function ChordLane({ chords, time, semi, keyName, wide, onSeek, shape, setShape,
       </ScrollView>
     </View>
       <View style={{ paddingHorizontal: 16, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }} accessibilityRole="radiogroup">
+        <Pressable onPress={() => setNumbers(!numbers)} accessibilityRole="switch" accessibilityState={{ checked: numbers }}
+          accessibilityLabel="Nashville numbers"
+          style={{ height: 30, paddingHorizontal: 12, borderRadius: 15, justifyContent: "center", marginRight: 8, backgroundColor: numbers ? C.blue : C.chip }}>
+          <Text style={{ fontFamily: F.semibold, fontSize: 12, color: numbers ? "#fff" : C.ink }}>{numbers ? "1 4 5 numbers" : "Numbers"}</Text>
+        </Pressable>
         <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted, marginRight: 4 }}>Shapes</Text>
         {(["off", "guitar", "piano"] as const).map((k) => (
           <Pressable key={k} onPress={() => setShape(k)} accessibilityRole="radio" accessibilityState={{ checked: shape === k }}
@@ -449,7 +457,7 @@ function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName, 
   { open: boolean; onClose: () => void; song: Song; parts: Part[]; gains: Record<string, number>; semi: number; speed: number;
     keyName: string | null; zipUrl?: string }) {
   // a fresh sheet (and state) each time it opens with new settings: see the key on <ExportSheet>
-  const [mode, setMode] = useState<"mix" | "tracks">("mix");
+  const [mode, setMode] = useState<"mix" | "tracks" | "studio">("mix");
   const [state, setState] = useState<{ busy?: boolean; url?: string; error?: string }>({});
   const on = parts.filter((p) => gains[p.key] > 0.001);
   const off = parts.filter((p) => gains[p.key] <= 0.001 && p.key !== "click");
@@ -471,11 +479,12 @@ function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName, 
   const getZip = async () => {
     if (!zipUrl) return;
     setState({ busy: true });
-    try { await download(fileUrl(zipUrl), `${song.title} - separated tracks.zip`); setState({ url: zipUrl }); }
+    const url = mode === "studio" ? `${zipUrl}?format=flac` : zipUrl;
+    try { await download(fileUrl(url), `${song.title} - ${mode === "studio" ? "studio pack" : "separated tracks"}.zip`); setState({ url }); }
     catch (e: any) { setState({ error: e.message || "That didn't work. Try again." }); }
   };
 
-  const option = (m: "mix" | "tracks", title: string, body: string) => {
+  const option = (m: "mix" | "tracks" | "studio", title: string, body: string) => {
     const sel = mode === m;
     return (
       <Pressable onPress={() => { setMode(m); setState({}); }} accessibilityRole="radio" accessibilityState={{ checked: sel }}
@@ -501,7 +510,8 @@ function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName, 
 
           <View accessibilityRole="radiogroup" style={{ marginTop: 16, flexDirection: "row", gap: 10 }}>
             {option("mix", "Audio mix", "One file of what you hear")}
-            {option("tracks", "Separated tracks", "Every part as its own file")}
+            {option("tracks", "Separate tracks", "Every part, MP3")}
+            {option("studio", "Studio pack", "24-bit, MIDI, charts")}
           </View>
 
           {mode === "mix" ? (
@@ -527,6 +537,21 @@ function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName, 
                 ))}
               </View>
             </View>
+          ) : mode === "studio" ? (
+            <View style={{ marginTop: 16, borderRadius: 16, backgroundColor: "#F6F7FA", padding: 14, gap: 8 }}>
+              {[["Every part as 24-bit FLAC", "Lossless, named with the BPM and key, all the same length"],
+                ["Tempo map (MIDI)", "Follows the band's real timing, so your DAW's bars line up"],
+                ["Chords (MIDI)", "Chord notes and names as markers, on the same grid"],
+                ["Chord charts", "Bar by bar, with letters and with Nashville numbers"]].map(([t, b]) => (
+                <View key={t}>
+                  <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.ink }}>{t}</Text>
+                  <Text style={{ fontFamily: F.regular, fontSize: 12, lineHeight: 17, color: C.muted }}>{b}</Text>
+                </View>
+              ))}
+              <Text style={{ fontFamily: F.regular, fontSize: 12, lineHeight: 17, color: C.muted }}>
+                {`Place everything at the start of the session.${changed ? " In the original key and speed." : ""}`}
+              </Text>
+            </View>
           ) : (
             <View style={{ marginTop: 16, borderRadius: 16, backgroundColor: "#F6F7FA", padding: 14, gap: 9 }}>
               {parts.filter((p) => p.key !== "click").map((p) => (
@@ -536,7 +561,7 @@ function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName, 
                 </View>
               ))}
               <Text style={{ fontFamily: F.regular, fontSize: 12, lineHeight: 17, color: C.muted }}>
-                {`All parts plus the instrumental and the metronome, as MP3s in one zip${changed ? ", in the original key and speed" : ""}.`}
+                {`All parts plus the instrumental, the metronome, a tempo map and chord charts, in one zip${changed ? ", in the original key and speed" : ""}.`}
               </Text>
             </View>
           )}
@@ -628,8 +653,9 @@ function Toggle({ label, on, color, onPress, a11y }: { label: string; on: boolea
 
 // a free-plan song: what Unlimited adds, and one way to get it
 function Unlock({ wide, onUnlock }: { wide: boolean; onUnlock?: () => void }) {
-  const items = ["Drums, bass, guitar, piano and every other part", "Chords in time, with guitar and piano shapes",
-    "Change the key and the speed", "Song sections and loops", "Click and count-in", "Export your own mix"];
+  const items = ["Drums, bass, guitar, piano and every other part", "Chords in time, shapes and Nashville numbers",
+    "Printable chord charts", "Change the key and the speed", "Song sections, loops, click and count-in",
+    "Export your mix, or a studio pack for your DAW"];
   return (
     <View style={{ borderRadius: 24, borderWidth: 1, borderColor: C.line, padding: wide ? 22 : 18, gap: 14 }}>
       <View>

@@ -30,7 +30,7 @@ def save_wav(path, audio, sr=SR):
     if peak > 0.999:  # prevent clipping, keep relative levels otherwise
         data = data * (0.999 / peak)
     # FLAC (lossless, ~half the size) for long stems, 24-bit WAV for short loops/clicks
-    subtype = "PCM_16" if str(path).endswith(".flac") else "PCM_24"
+    subtype = "PCM_24"                                    # 24-bit, for studio use (FLAC and WAV)
     sf.write(str(path), data, sr, subtype=subtype)
     return str(path)
 

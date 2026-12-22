@@ -110,7 +110,7 @@ export default function JobScreen() {
   // ---------- states ----------
   if (!job || job.status === "error" || job.status === "deleted") {
     const text = !job ? err : job.status === "deleted"
-      ? "This song was removed after 7 days. Upload it again to get new files."
+      ? "This song's files were removed after their keep time. Upload it again to get new files."
       : job.error || "This song couldn't be processed. Try another file.";
     return (
       <View style={{ flex: 1 }}>
@@ -190,6 +190,12 @@ export default function JobScreen() {
                 <DownloadIcon color={C.onBlue} size={18} />
                 <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.onBlue }}>Export</Text>
               </Pressable>
+              {!basic && r.chords?.length ? (
+                <Pressable onPress={() => router.push({ pathname: "/chart/[id]", params: { id: String(id) } })} accessibilityRole="button"
+                  style={({ pressed }) => ({ height: 50, paddingHorizontal: 18, borderRadius: 16, backgroundColor: C.chip, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
+                  <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Chart</Text>
+                </Pressable>
+              ) : null}
               <Pressable onPress={share} accessibilityRole="button" accessibilityLabel="Share"
                 style={({ pressed }) => ({ height: 50, paddingHorizontal: 20, borderRadius: 16, backgroundColor: C.chip, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
                 <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Share</Text>
@@ -271,7 +277,7 @@ export default function JobScreen() {
           ) : null}
 
           <Text style={{ marginTop: 18, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>
-            Files are kept for 7 days. MP3 at 320 kbps.
+            {`Files are kept for ${job.keep_days || 7} days. Downloads are MP3 at 320 kbps${basic ? "" : ", or 24-bit in the Studio pack"}.`}
           </Text>
         </View>
       </ScrollView>

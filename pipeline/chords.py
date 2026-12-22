@@ -58,6 +58,10 @@ def key_prior(key, names):
     return pr
 
 
+STAY = 0.8        # how strongly a chord holds from one half-beat to the next (tuned in tests/test_chord_timing.py)
+SCALE = 12.0
+
+
 def detect_chords(harmonic, sr, beats, bass=None, key=None, duration=None):
     """harmonic, bass: mono arrays. beats: beat times in seconds. Returns [[start, end, name], ...]."""
     import librosa
@@ -69,8 +73,11 @@ def detect_chords(harmonic, sr, beats, bass=None, key=None, duration=None):
     chroma = librosa.feature.chroma_cqt(y=y, sr=SR, hop_length=HOP, bins_per_octave=36)
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
     n = chroma.shape[1]
-    frames = np.unique(np.clip(librosa.time_to_frames(beats, sr=SR, hop_length=HOP), 0, n - 1))
-    # one column per beat, from each beat to the next (median keeps passing notes out)
+    # half-beat steps: a chord that changes on the "and" (a push) or lasts one beat is caught on time
+    mids = (beats[:-1] + beats[1:]) / 2
+    grid = np.sort(np.concatenate([beats, mids]))
+    frames = np.unique(np.clip(librosa.time_to_frames(grid, sr=SR, hop_length=HOP), 0, n - 1))
+    # one column per half beat (median keeps passing notes out)
     edges = list(frames) + [n]
     def per_beat(X, agg):
         return np.stack([agg(X[:, a:max(b, a + 1)], axis=1) for a, b in zip(edges[:-1], edges[1:])], axis=1)
@@ -100,9 +107,9 @@ def detect_chords(harmonic, sr, beats, bass=None, key=None, duration=None):
     S = np.vstack([S, N[None, :]])
 
     # Viterbi: emissions from scores, strong preference for staying on the same chord
-    logE = 12.0 * S
+    logE = SCALE * S
     k = S.shape[0]
-    stay, move = np.log(0.86), np.log(0.14 / (k - 1))
+    stay, move = np.log(STAY), np.log((1 - STAY) / (k - 1))
     trans = np.full((k, k), move)
     np.fill_diagonal(trans, stay)
     D = logE[:, 0].copy()

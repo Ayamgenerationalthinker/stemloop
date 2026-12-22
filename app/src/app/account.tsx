@@ -4,7 +4,7 @@ import { router, Redirect } from "expo-router";
 import TopBar from "@/components/TopBar";
 import Field from "@/components/Field";
 import { BackIcon } from "@/components/Icon";
-import { api, changePassword, fmtMin, passActive, passEnds, setMe, signOut, useAuth } from "@/auth";
+import { api, changePassword, passActive, passEnds, setMe, signOut, useAuth } from "@/auth";
 import { C, F, WIDE } from "@/theme";
 
 const day = (t?: number) => (t ? new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
@@ -18,7 +18,7 @@ export default function Account() {
   if (auth.ready && !auth.token) return <Redirect href="/signin" />;
   if (!me) return <View style={{ flex: 1 }}><TopBar /><ActivityIndicator style={{ marginTop: 60 }} color={C.blue} /></View>;
   const active = passActive(me);
-  const usedPct = Math.min(1, Math.max(0, 1 - me.free_minutes_left / (me.free_minutes_per_month || 10)));
+  const usedPct = Math.min(1, Math.max(0, 1 - me.free_songs_left / (me.free_songs_per_month || 3)));
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
 
   return (
@@ -63,12 +63,12 @@ export default function Account() {
               <View style={{ marginTop: 12 }}>
                 {me.welcome ? (
                   <Text style={{ fontFamily: F.regular, fontSize: 15, lineHeight: 22, color: "rgba(255,255,255,0.82)" }}>
-                    Your first song is free, any length up to 20 minutes.
+                    Your first song is free, with every part and tool.
                   </Text>
                 ) : (
                   <>
                     <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                      <Text style={{ fontFamily: F.semibold, fontSize: 14, color: "#fff" }}>{`${fmtMin(me.free_minutes_left)} free minutes left`}</Text>
+                      <Text style={{ fontFamily: F.semibold, fontSize: 14, color: "#fff" }}>{`${me.free_songs_left} of ${me.free_songs_per_month} free songs left`}</Text>
                       <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.cardMuted }}>{`Resets ${nextMonth()}`}</Text>
                     </View>
                     <View style={{ marginTop: 10, height: 8, borderRadius: 4, backgroundColor: "rgba(255,255,255,0.14)" }}>

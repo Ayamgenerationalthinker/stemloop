@@ -15,9 +15,10 @@ import re
 import secrets
 import time
 
-# Free plan: the first song ever is free (any length up to MAX_MINUTES), then FREE_MINUTES
+# (vocals and the rest only, up to FREE_SONG_MAX minutes each). Paid plans: everything, for a month or a year.
 # of audio each calendar month. Paid plans: unlimited for a month or a year.
-FREE_MINUTES = float(os.environ.get("FREE_MINUTES_PER_MONTH", 10))
+FREE_SONGS = int(os.environ.get("FREE_SONGS_PER_MONTH", 3))         # free plan: songs a month after the first
+FREE_SONG_MAX = float(os.environ.get("FREE_SONG_MAX_MINUTES", 8))    # how long a free-plan song may be
 MAX_MINUTES = float(os.environ.get("MAX_MINUTES", 20))             # any song: up to 20 minutes
 PASS_CAP = int(os.environ.get("PASS_SONG_CAP", 60))               # fair use: songs per calendar month
 UNKNOWN_MINUTES = 5.0                                              # if a file's length can't be read
@@ -59,7 +60,7 @@ def pass_active(user, now=None):
 
 
 def _free_used(user):
-    return user.get("free_minutes", 0.0) if user.get("free_month") == _month() else 0.0
+    return user.get("free_songs", 0) if user.get("free_month") == _month() else 0
 
 
 def _pass_used(user):
@@ -71,8 +72,8 @@ def public(user):
     active = pass_active(user)
     return {"id": user["id"], "name": user["name"], "email": user["email"],
             "welcome": not user.get("welcome_used", False),
-            "free_minutes_left": round(max(0.0, FREE_MINUTES - _free_used(user)), 1),
-            "free_minutes_per_month": FREE_MINUTES, "max_minutes": MAX_MINUTES,
+            "free_songs_left": max(0, FREE_SONGS - _free_used(user)), "free_songs_per_month": FREE_SONGS,
+            "free_max_minutes": FREE_SONG_MAX, "max_minutes": MAX_MINUTES,
             "credits": user.get("credits", 0),
             "pass_until": user.get("pass_until") if active else None,
             "pass_plan": user.get("pass_plan") if active else None,
@@ -125,7 +126,7 @@ class Accounts:
         salt = secrets.token_hex(16)
         user = {"id": secrets.token_hex(12), "name": name, "email": email, "salt": salt,
                 "pw": _hash(password, salt), "created": time.time(), "credits": 0,
-                "free_month": _month(), "free_minutes": 0.0, "welcome_used": False}
+                "free_month": _month(), "free_songs": 0, "welcome_used": False}
         self.s[f"user:{email}"] = user
         self.s[f"uid:{user['id']}"] = email
         return self._session(user), public(user)
@@ -200,7 +201,7 @@ class Accounts:
             raise AuthError(f"Songs can be up to {MAX_MINUTES:g} minutes long.", 413)
         cost = round(max(0.5, mins), 1)
         if user.get("free_month") != _month():
-            user["free_month"], user["free_minutes"] = _month(), 0.0
+            user["free_month"], user["free_songs"] = _month(), 0
         if pass_active(user):
             if user.get("pass_month") != _month():
                 user["pass_month"], user["pass_used"] = _month(), 0
@@ -211,16 +212,17 @@ class Accounts:
         elif not user.get("welcome_used", False):
             user["welcome_used"] = True
             used = "welcome"
-        elif FREE_MINUTES - user["free_minutes"] >= cost:
-            user["free_minutes"] = round(user["free_minutes"] + cost, 1)
-            used = f"free:{cost}"
         elif user.get("credits", 0) > 0:
             user["credits"] -= 1
             used = "credit"
+        elif user.get("free_songs", 0) >= FREE_SONGS:
+            raise AuthError(f"You've used your {FREE_SONGS} free songs this month. Go Unlimited to keep going.", 402)
+        elif cost > FREE_SONG_MAX:
+            raise AuthError(f"Free songs can be up to {FREE_SONG_MAX:g} minutes; this one is {cost:g}. "
+                            "Go Unlimited for songs up to 20 minutes.", 402)
         else:
-            left = max(0.0, FREE_MINUTES - user["free_minutes"])
-            raise AuthError(f"This song is {cost:g} minutes and you have {left:g} free minutes left this month. "
-                            "Go Unlimited to keep going.", 402)
+            user["free_songs"] = user.get("free_songs", 0) + 1
+            used = "free:song"
         if user.get("songs_month") != _month():
             user["songs_month"], user["songs_count"] = _month(), 0
         user["songs_count"] += 1
@@ -247,7 +249,7 @@ class Accounts:
         if used == "welcome":
             user["welcome_used"] = False
         elif used.startswith("free:") and user.get("free_month") == _month():
-            user["free_minutes"] = max(0.0, round(user.get("free_minutes", 0.0) - float(used[5:]), 1))
+            user["free_songs"] = max(0, user.get("free_songs", 0) - 1)
         elif used == "credit":
             user["credits"] = user.get("credits", 0) + 1
         elif used == "pass" and user.get("pass_month") == _month():

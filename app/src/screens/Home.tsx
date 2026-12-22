@@ -6,7 +6,7 @@ import TopBar from "@/components/TopBar";
 import { UploadIcon } from "@/components/Icon";
 import { C, F, WIDE, STEM, STEM_ORDER } from "@/theme";
 import { listRecent } from "@/recent";
-import { api, canUpload, fmtMin, passActive, refresh, useAuth } from "@/auth";
+import { api, canUpload, freeLine, passActive, refresh, useAuth } from "@/auth";
 import type { Picked } from "@/api";
 
 type Song = { id: string; title: string; status: string; progress: number; bpm?: number | null; created: number };
@@ -55,8 +55,8 @@ export default function Home({ onPick, onLink, onOpen, error }:
       </Text>
       <DropZone out={out} onChoose={choose} onFile={onPick} wide={wide}
         hint={!auth.me ? "" : passActive(auth.me) ? `Unlimited is on. Songs up to ${auth.me.max_minutes} minutes.`
-          : auth.me.welcome ? "Your first song is free, any length up to 20 minutes."
-          : `${fmtMin(auth.me.free_minutes_left)} free minutes left this month.`} />
+          : auth.me.welcome ? "Your first song is free, with every part and tool."
+          : freeLine(auth.me)} />
       {out ? null : <LinkBox onAdd={onLink} />}
       {error ? <Text accessibilityLiveRegion="polite" style={{ marginTop: 14, fontFamily: F.semibold, fontSize: 14, lineHeight: 20, color: C.danger }}>{error}</Text> : null}
     </View>

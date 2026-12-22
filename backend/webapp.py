@@ -97,20 +97,23 @@ def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop, on_fa
 
 
 def cleanup(data_dir, store, max_age_days=7, commit=_nop):
-    """Delete results older than max_age_days."""
+    """Delete results older than their keep time: 7 days, or 30 for songs made on Unlimited."""
     root = Path(data_dir) / "jobs"
-    cutoff = time.time() - max_age_days * 86400
     removed = 0
     for d in root.glob("*") if root.exists() else []:
         job = store.get(d.name)
         # a folder with no record yet may be an upload arriving right now: go by its own age
         created = job.get("created", 0) if job else d.stat().st_mtime
-        if created < cutoff:
-            shutil.rmtree(d, ignore_errors=True)
-            if job:
-                job.update(status="deleted", report=None)
-                store[d.name] = job
-            removed += 1
+        keep = (job or {}).get("keep_days", max_age_days)
+        if created >= time.time() - keep * 86400:
+            if job and keep > 7:
+                store[d.name] = job          # touch it: the job store forgets records idle for 7 days
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        if job:
+            job.update(status="deleted", report=None)
+            store[d.name] = job
+        removed += 1
     commit()
     return removed
 
@@ -254,7 +257,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
                          "filename": name, "created": time.time(), "updated": time.time(),
                          "uid": user["id"], "paid_with": paid_with,
                          # the first song and Unlimited get everything; free minutes get vocals and the rest
-                         "tier": "basic" if str(paid_with).startswith("free:") else "full"}
+                         "tier": "basic" if str(paid_with).startswith("free:") else "full",
+                         "keep_days": 30 if paid_with in ("pass", "credit") else 7}
         commit()
         try:
             spawn(job_id)
@@ -303,7 +307,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if job.get("status") in ("queued", "processing") and time.time() - job.get("updated", job.get("created", time.time())) > 20 * 60:
             job = {**job, "status": "error", "error": "Processing stopped unexpectedly. Please upload the song again."}
             store[job_id] = job
-        out = {k: job.get(k) for k in ("status", "stage", "progress", "error", "report", "filename")}
+        out = {k: job.get(k) for k in ("status", "stage", "progress", "error", "report", "filename", "keep_days")}
         urls = {}
         if job.get("status") == "done" and job.get("report"):
             for k, p in job["report"].get("files", {}).items():
@@ -318,34 +322,56 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(402, f"{what} is part of Unlimited. Go Unlimited to use it on your songs.")
 
     @app.get("/files/{job_id}/all.zip")
-    def get_zip(job_id: str, download: str | None = None):
-        """Every stem plus the click as MP3s, in one zip."""
+    def get_zip(job_id: str, download: str | None = None, format: str = "mp3"):
+        """Every part in one zip, ready for a DAW: MP3 320k or lossless 24-bit FLAC, plus a tempo map,
+        the chords as MIDI and a chord chart (letters and Nashville numbers)."""
         import tempfile, zipfile
         from starlette.background import BackgroundTask
+        from pipeline import midi
         if not UUID_RE.match(job_id):
             raise HTTPException(400, "Bad job id.")
         job = store.get(job_id) or {}
-        files = (job.get("report") or {}).get("files") or {}
+        rep = job.get("report") or {}
+        files = rep.get("files") or {}
         if job.get("status") != "done" or not files:
             raise HTTPException(404, "Not found.")
         need_full(job, "Downloading every part")
+        lossless = format == "flac"
         base = job_dir(data_dir, job_id) / "out"
         title = re.sub(r'[\\/:*?"<>|]', "", Path(job.get("filename", "song")).stem)[:100] or "song"
         has_extra = "stem_guitar_mp3" in files or "stem_piano_mp3" in files
-        names = {"stem_vocals_mp3": "Vocals", "stem_instrumental_mp3": "Instrumental", "stem_drums_mp3": "Drums",
-                 "stem_bass_mp3": "Bass", "stem_guitar_mp3": "Guitar", "stem_piano_mp3": "Piano and keys",
-                 "stem_other_mp3": "Other instruments" if has_extra else "Keys and other", "click_song_mp3": "Metronome",
-                 "loop_mp3": "Loop"}
+        names = {"vocals": "Vocals", "instrumental": "Instrumental", "drums": "Drums", "bass": "Bass", "guitar": "Guitar",
+                 "piano": "Piano and keys", "other": "Other instruments" if has_extra else "Keys and other"}
+        bpm, key, meter = rep.get("bpm") or 0, rep.get("key") or "", int(rep.get("meter") or 4)
+        tag = " - ".join(x for x in (f"{round(bpm)} BPM" if bpm else "", key) if x)
         tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
-            for k, label in names.items():
+            def add(k, label, ext):
                 f = base / files[k] if k in files else None
                 if f is not None and not f.is_file():
                     reload()
                 if f is not None and f.is_file():
-                    z.write(f, f"{title} - {label}.mp3")
+                    z.write(f, f"{title} - {label}{f' ({tag})' if tag else ''}.{ext}")
+            for part, label in names.items():
+                add(f"stem_{part}" if lossless else f"stem_{part}_mp3", label, "flac" if lossless else "mp3")
+            add("click_song" if lossless else "click_song_mp3", "Metronome", "flac" if lossless else "mp3")
+            beats, downbeats, chords = rep.get("beats") or [], rep.get("downbeats") or [], rep.get("chords") or []
+            tm = midi.tempo_map(beats, downbeats, meter)
+            if tm:
+                z.writestr(f"{title} - Tempo map.mid", tm)
+            cm = midi.chords_midi(chords, beats, downbeats, meter)
+            if cm:
+                z.writestr(f"{title} - Chords.mid", cm)
+            for nums, label in ((False, "Chord chart"), (True, "Chord chart (Nashville numbers)")):
+                chart = midi.chord_chart(title, key, bpm, meter, beats, downbeats, chords, rep.get("sections"), nums)
+                if chart:
+                    z.writestr(f"{title} - {label}.txt", chart)
+            z.writestr("Read me.txt", f"{title}\n\nPlace every audio file and both MIDI files at the very start of your session (bar 1, "
+                       "time 0). The tempo map follows the song's real beats, so your bar lines line up with the music.\n"
+                       "Audio: " + ("24-bit FLAC, 44.1 kHz." if lossless else "MP3, 320 kbps.") + "\n\nMade with Unmix.\n")
         tmp.close()
-        return FileResponse(tmp.name, media_type="application/zip", filename=f"{title} - stems.zip",
+        return FileResponse(tmp.name, media_type="application/zip",
+                            filename=f"{title} - {'studio pack' if lossless else 'stems'}.zip",
                             background=BackgroundTask(lambda: os.unlink(tmp.name)))
 
     @app.get("/files/{job_id}/{path:path}")
