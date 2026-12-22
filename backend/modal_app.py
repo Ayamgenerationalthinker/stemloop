@@ -79,7 +79,14 @@ def process_job(job_id: str):
     from pipeline.process import process
 
     def process_fn(src, out_dir, progress):
-        stems = None if GPU else parallel_separate(job_id, src, progress)
+        stems = None
+        if not GPU:
+            try:
+                stems = parallel_separate(job_id, src, progress)
+            except Exception:  # never lose a song to the fast path: fall back to one machine
+                import traceback
+                print("parallel separation failed, using one machine", traceback.format_exc())
+                stems = None
         return process(src, out_dir, stems=stems, quality=QUALITY, progress=progress)
 
     from backend.accounts import Accounts
