@@ -103,7 +103,24 @@ def _drumsep(drums, sr):
     return parts
 
 
-def split_other(other, sr, device, shifts, min_share=0.12):
+MIN_SHARE = 0.12
+
+
+def merge_small_parts(stems, min_share=MIN_SHARE):
+    """Guitar or piano that carry too little of the "other" sound go back into "other".
+    Used after joining pieces of a song, so the decision is made once for the whole song."""
+    parts = [k for k in ("guitar", "piano") if k in stems]
+    if not parts:
+        return stems
+    full = stems["other"] + sum(stems[k] for k in parts)
+    total = float(np.sqrt(np.mean(full ** 2))) + 1e-9
+    for k in parts:
+        if float(np.sqrt(np.mean(stems[k] ** 2))) / total < min_share:
+            stems["other"] = (stems["other"] + stems.pop(k)).astype(np.float32)
+    return stems
+
+
+def split_other(other, sr, device, shifts, min_share=MIN_SHARE, keep_all=False):
     """Take guitar and piano out of the "other" part (Demucs htdemucs_6s on that part only).
 
     A part is kept only if it carries a real share of "other"; otherwise it stays in "other".
@@ -119,7 +136,7 @@ def split_other(other, sr, device, shifts, min_share=0.12):
         part = six.get(k)
         if part is None:
             continue
-        if float(np.sqrt(np.mean(part ** 2))) / total >= min_share:
+        if keep_all or float(np.sqrt(np.mean(part ** 2))) / total >= min_share:
             out[k] = part.astype(np.float32)
             rest = rest - part
     if out:
@@ -127,7 +144,7 @@ def split_other(other, sr, device, shifts, min_share=0.12):
     return out
 
 
-def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct: None):
+def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct: None, keep_all_parts=False):
     """audio: float32 (2, n) at 44.1 kHz.
 
     Returns stems: vocals, instrumental, drums, bass, other, loop
@@ -149,7 +166,7 @@ def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct:
              "drums": ft["drums"], "bass": ft["bass"], "other": ft["other"]}
     if os.environ.get("STEMLOOP_EXTRA_PARTS", "1") == "1":
         progress("finding guitar and piano", 42)
-        stems.update(split_other(ft["other"], sr, device, shifts))
+        stems.update(split_other(ft["other"], sr, device, shifts, keep_all=keep_all_parts))
     if os.environ.get("STEMLOOP_LOOP", "0") != "1":  # loop still in development: stems only
         return stems
     progress("taking out the loop", 40)

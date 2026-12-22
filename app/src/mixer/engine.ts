@@ -1,30 +1,41 @@
 import { Platform } from "react-native";
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from "expo-audio";
 
-// Plays every part of a song together, each with its own volume, kept in time, with
-// loop, speed (pitch kept), a count-in, and a seamless swap to another set of files
-// (a new key) that keeps the position and keeps playing.
+// Plays every part of a song together, each with its own volume, kept in time.
+//
+// Reliability rules (these are what make "press play and it plays" true on every phone):
+// - Play is never blocked waiting for downloads. iPhones don't load audio until play is pressed,
+//   so pressing play starts loading every part; if some aren't ready yet we wait ("buffering")
+//   and then start all of them together at the same spot.
+// - If any part runs out of data mid-song, everything pauses together and resumes in time.
+// - The audio elements are created once and kept: a key change only swaps their files, so the
+//   browser's permission to play (given by the first tap) is never lost.
+// - A count-in "unlocks" the parts during the tap, so the delayed start is allowed on iPhones.
 // Website: <audio> elements through Web Audio gain (volume works on iPhone Safari too).
 // Phone apps: expo-audio players.
 
 export type Track = { key: string; url: string; gain: number };
-export type MixState = { ready: boolean; playing: boolean; time: number; duration: number; counting: number };
+export type MixState = { ready: boolean; playing: boolean; buffering: boolean; loading: number; time: number; duration: number; counting: number };
+export type CountIn = { beats: number; bpm: number; perBar: number };
 
 interface Voice {
   time(): number;
   setTime(t: number): void;
   play(): void;
   pause(): void;
+  prime(): void;              // web: a silent play/pause inside the tap, so later play() is allowed
   setGain(v: number): void;
   setRate(r: number): void;
-  ready(): boolean;
+  setSrc(url: string): void;
+  canPlay(): boolean;         // enough data to play on
+  loaded(): number;           // 0..1: how much of the next few seconds is in
   duration(): number;
   dispose(): void;
 }
 
 let ctx: AudioContext | null = null;
 const audioCtx = () => {
-  if (!ctx) {
+  if (!ctx && typeof window !== "undefined") {
     const AC = (window as any).AudioContext || (window as any).webkitAudioContext;
     ctx = AC ? new AC() : null;
   }
@@ -37,10 +48,13 @@ function webVoice(url: string, gain: number, rate: number): Voice {
   el.crossOrigin = "anonymous";
   (el as any).preservesPitch = true;
   (el as any).webkitPreservesPitch = true;
+  (el as any).playsInline = true;
   el.src = url;
   el.playbackRate = rate;
   let node: GainNode | null = null;
   let level = gain;
+  let r = rate;
+  let ticket = 0;                     // a later real play() cancels an earlier silent unlock
   const hook = () => {
     if (node) return;
     try {
@@ -55,12 +69,32 @@ function webVoice(url: string, gain: number, rate: number): Voice {
   };
   return {
     time: () => el.currentTime,
-    setTime: (t) => { try { el.currentTime = t; } catch {} },
-    play: () => { hook(); ctx?.resume?.(); el.play().catch(() => {}); },
-    pause: () => el.pause(),
+    setTime: (t) => { try { if (Math.abs(el.currentTime - t) > 0.005) el.currentTime = t; } catch {} },
+    play: () => { ticket++; hook(); ctx?.resume?.(); el.muted = false; el.play().catch(() => {}); },
+    pause: () => { ticket++; el.pause(); el.muted = false; },
+    prime: () => {
+      hook(); ctx?.resume?.();
+      if (!el.paused) return;
+      const mine = ++ticket;
+      el.muted = true;
+      el.play().then(() => { if (mine === ticket) { el.pause(); el.muted = false; } })
+        .catch(() => { if (mine === ticket) el.muted = false; });
+    },
     setGain: (v) => { level = v; if (node) node.gain.value = v; else el.volume = Math.min(1, v); },
-    setRate: (r) => { el.playbackRate = r; },
-    ready: () => el.readyState >= 3,
+    setRate: (x) => { r = x; el.playbackRate = x; },
+    setSrc: (u) => { el.src = u; el.playbackRate = r; el.load(); },
+    canPlay: () => el.readyState >= 3,
+    loaded: () => {
+      if (el.readyState >= 3) return 1;
+      try {   // buffered seconds ahead of the playhead, against the ~6 s a browser wants before playing
+        for (let i = 0; i < el.buffered.length; i++) {
+          if (el.buffered.start(i) <= el.currentTime + 0.1 && el.buffered.end(i) >= el.currentTime) {
+            return Math.min(0.99, (el.buffered.end(i) - el.currentTime) / 6);
+          }
+        }
+      } catch {}
+      return 0;
+    },
     duration: () => (isFinite(el.duration) ? el.duration : 0),
     dispose: () => { el.pause(); el.removeAttribute("src"); el.load(); },
   };
@@ -68,17 +102,21 @@ function webVoice(url: string, gain: number, rate: number): Voice {
 
 function nativeVoice(url: string, gain: number, rate: number): Voice {
   const p: AudioPlayer = createAudioPlayer({ uri: url }, { updateInterval: 250 });
+  let r = rate;
   p.volume = gain;
   p.shouldCorrectPitch = true;
   if (rate !== 1) p.setPlaybackRate(rate, "high");
   return {
     time: () => p.currentTime,
-    setTime: (t) => { p.seekTo(t).catch(() => {}); },
+    setTime: (t) => { if (Math.abs(p.currentTime - t) > 0.01) p.seekTo(t).catch(() => {}); },
     play: () => p.play(),
     pause: () => p.pause(),
+    prime: () => {},
     setGain: (v) => { p.volume = v; },
-    setRate: (r) => { p.shouldCorrectPitch = true; p.setPlaybackRate(r, "high"); },
-    ready: () => p.isLoaded,
+    setRate: (x) => { r = x; p.shouldCorrectPitch = true; p.setPlaybackRate(x, "high"); },
+    setSrc: (u) => { p.replace({ uri: u }); if (r !== 1) p.setPlaybackRate(r, "high"); },
+    canPlay: () => p.isLoaded && !p.isBuffering,
+    loaded: () => (p.isLoaded && !p.isBuffering ? 1 : 0),
     duration: () => p.duration || 0,
     dispose: () => { try { p.pause(); p.remove(); } catch {} },
   };
@@ -111,8 +149,6 @@ function clickNow(accent: boolean, when = 0) {
   p.play();
 }
 
-export type CountIn = { beats: number; bpm: number; perBar: number };
-
 export class Mixer {
   private voices = new Map<string, Voice>();
   private gains = new Map<string, number>();
@@ -121,57 +157,65 @@ export class Mixer {
   private loop: [number, number] | null = null;
   private lastSync = 0;
   private rate = 1;
-  private resume: { t: number; play: boolean } | null = null;
+  private want = false;               // the person wants it playing
+  private running = false;            // the parts are actually playing
+  private anchor = 0;                 // where to start when everything is ready
   private countTimers: any[] = [];
-  state: MixState = { ready: false, playing: false, time: 0, duration: 0, counting: 0 };
+  state: MixState = { ready: false, playing: false, buffering: false, loading: 0, time: 0, duration: 0, counting: 0 };
   onChange: (s: MixState) => void = () => {};
 
   constructor(tracks: Track[], private fallbackDuration = 0) {
     if (Platform.OS !== "web") setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
-    this.build(tracks);
-    this.timer = setInterval(() => this.tick(), 40);
-  }
-
-  private build(tracks: Track[]) {
-    this.order = [];
     for (const t of tracks) {
-      const g = this.gains.has(t.key) ? this.gains.get(t.key)! : t.gain;
-      this.gains.set(t.key, g);
-      this.voices.set(t.key, Platform.OS === "web" ? webVoice(t.url, g, this.rate) : nativeVoice(t.url, g, this.rate));
+      this.voices.set(t.key, Platform.OS === "web" ? webVoice(t.url, t.gain, 1) : nativeVoice(t.url, t.gain, 1));
+      this.gains.set(t.key, t.gain);
       this.order.push(t.key);
     }
+    this.timer = setInterval(() => this.tick(), 40);
+    if (Platform.OS === "web" && typeof window !== "undefined") (window as any).__unmixMixer = this; // for automated checks
   }
 
   private master() { return this.voices.get(this.order[0])!; }
-  private allReady() { return [...this.voices.values()].every((v) => v.ready()); }
+  private all() { return [...this.voices.values()]; }
+  private allCanPlay() { return this.all().every((v) => v.canPlay()); }
 
   private emit(p: Partial<MixState>) {
     const next = { ...this.state, ...p };
     if (next.ready !== this.state.ready || next.playing !== this.state.playing || next.counting !== this.state.counting ||
+        next.buffering !== this.state.buffering || Math.abs(next.loading - this.state.loading) >= 0.02 ||
         Math.abs(next.time - this.state.time) > 0.05 || next.duration !== this.state.duration) {
       this.state = next;
       this.onChange(next);
     }
   }
 
+  private startAll(t: number) {
+    for (const v of this.all()) { v.setTime(t); v.play(); }
+    this.running = true;
+    this.lastSync = Date.now();
+  }
+  private stopAll() {
+    for (const v of this.all()) v.pause();
+    this.running = false;
+  }
+
   private tick() {
-    const ready = this.allReady();
-    if (this.resume && ready) {               // new files are in: same place, same state
-      const r = this.resume;
-      this.resume = null;
-      for (const v of this.voices.values()) v.setTime(r.t);
-      if (r.play) { for (const v of this.voices.values()) v.play(); this.lastSync = Date.now(); }
-      this.emit({ playing: r.play });
+    const ok = this.allCanPlay();
+    const d = this.master().duration() || this.fallbackDuration;
+    if (this.want && !this.state.counting) {
+      if (!this.running) {
+        if (ok) this.startAll(this.anchor);                        // everything loaded: go, together
+      } else if (!ok) {                                           // a part ran dry: pause all, wait
+        this.anchor = this.master().time();
+        this.stopAll();
+      }
     }
-    const m = this.master();
-    let t = this.resume ? this.resume.t : m.time();
-    const d = m.duration() || this.fallbackDuration;
-    if (this.state.playing && !this.resume) {
+    let t = this.running ? this.master().time() : this.anchor;
+    if (this.running) {
       if (this.loop && t >= this.loop[1] - 0.02) { this.seek(this.loop[0]); t = this.loop[0]; }
       else if (d && t >= d - 0.05) { this.pause(); this.seek(0); t = 0; }
-      // keep every part on the first one's clock
       const now = Date.now();
-      if (now - this.lastSync > 300) {
+      if (now - this.lastSync > 300) {                            // keep every part on the first one's clock
         this.lastSync = now;
         for (const k of this.order.slice(1)) {
           const v = this.voices.get(k)!;
@@ -179,21 +223,28 @@ export class Mixer {
         }
       }
     }
-    this.emit({ ready: ready && !this.resume, time: t, duration: d });
+    const buffering = this.want && !this.running && !this.state.counting;
+    const vs = this.all();
+    const loading = buffering ? vs.reduce((a, v) => a + v.loaded(), 0) / Math.max(1, vs.length) : 0;
+    this.emit({ ready: d > 0, playing: this.want, buffering, loading, time: t, duration: d });
   }
 
-  /** Start playing; with a count-in, `beats` clicks at the song's tempo (and the current speed) come first. */
+  /** Start playing. Call it straight from the tap. With a count-in, clicks at the song's tempo come first. */
   play(countIn?: CountIn) {
     this.cancelCount();
-    const start = () => {
-      const t = this.master().time();
-      for (const v of this.voices.values()) { v.setTime(t); v.play(); }
-      this.lastSync = Date.now();
+    audioCtx()?.resume?.();
+    this.anchor = this.running ? this.master().time() : this.anchor;
+    const delayed = !!(countIn && countIn.beats > 0) || !this.allCanPlay();
+    // inside the tap: start loading every part and earn the right to play them later
+    if (delayed) for (const v of this.all()) v.prime();
+    const go = () => {
+      this.want = true;
       this.emit({ playing: true, counting: 0 });
+      if (this.allCanPlay()) this.startAll(this.anchor);
+      else if (Platform.OS !== "web") { for (const v of this.all()) { v.play(); v.pause(); } } // native: kick loading
     };
-    if (!countIn || countIn.beats <= 0 || !countIn.bpm) return start();
+    if (!countIn || countIn.beats <= 0 || !countIn.bpm) return go();
     const beat = 60 / (countIn.bpm * this.rate);
-    if (Platform.OS === "web") audioCtx()?.resume?.();
     for (let i = 0; i < countIn.beats; i++) {
       const accent = i % countIn.perBar === 0;
       if (Platform.OS === "web") clickNow(accent, i * beat + 0.03);
@@ -202,51 +253,52 @@ export class Mixer {
         this.emit({ counting: (i % countIn.perBar) + 1 });
       }, (i * beat + 0.03) * 1000));
     }
-    this.countTimers.push(setTimeout(start, (countIn.beats * beat + 0.03) * 1000));
+    this.countTimers.push(setTimeout(go, (countIn.beats * beat + 0.03) * 1000));
     this.emit({ counting: 1 });
   }
   private cancelCount() { this.countTimers.forEach(clearTimeout); this.countTimers = []; }
   pause() {
     this.cancelCount();
-    for (const v of this.voices.values()) v.pause();
-    if (this.resume) this.resume.play = false;
-    this.emit({ playing: false, counting: 0 });
+    if (this.running) this.anchor = this.master().time();
+    this.want = false;
+    this.stopAll();
+    this.emit({ playing: false, buffering: false, counting: 0 });
   }
   toggle(countIn?: CountIn) {
-    if (this.state.playing || this.state.counting) this.pause(); else this.play(countIn);
+    if (this.want || this.state.counting) this.pause(); else this.play(countIn);
   }
   seek(t: number) {
     const d = this.state.duration || this.fallbackDuration;
     const x = Math.max(0, Math.min(d ? d - 0.1 : t, t));
-    if (this.resume) { this.resume.t = x; this.emit({ time: x }); return; }
-    for (const v of this.voices.values()) v.setTime(x);
+    this.anchor = x;
+    for (const v of this.all()) v.setTime(x);
     this.lastSync = Date.now();
     this.emit({ time: x });
   }
   setGain(key: string, v: number) { this.gains.set(key, v); this.voices.get(key)?.setGain(v); }
-  setRate(r: number) {
-    this.rate = r;
-    for (const v of this.voices.values()) v.setRate(r);
+  /** What each part is doing right now (used by automated checks). */
+  inspect() {
+    return { want: this.want, running: this.running, time: this.master().time(),
+      parts: Object.fromEntries(this.order.map((k) => [k, { gain: this.gains.get(k), time: this.voices.get(k)!.time(), ready: this.voices.get(k)!.canPlay() }])) };
   }
+  setRate(r: number) { this.rate = r; for (const v of this.all()) v.setRate(r); }
   setLoop(range: [number, number] | null) {
     this.loop = range;
     if (range && (this.state.time < range[0] || this.state.time > range[1])) this.seek(range[0]);
   }
-  /** Replace the files (for example the same parts in a new key), keeping place, volumes and play state. */
+  /** New files for the same parts (for example a new key): same players, same place, same play state. */
   swap(tracks: Track[]) {
-    const t = this.resume ? this.resume.t : this.master().time();
-    const play = this.resume ? this.resume.play : this.state.playing;
-    this.cancelCount();
-    for (const v of this.voices.values()) v.dispose();
-    this.voices.clear();
-    this.build(tracks);
-    this.resume = { t, play };
-    this.emit({ ready: false });
+    const t = this.running ? this.master().time() : this.anchor;
+    if (this.running) this.stopAll();
+    this.anchor = t;
+    for (const tr of tracks) this.voices.get(tr.key)?.setSrc(tr.url);
+    for (const v of this.all()) v.setTime(t);
+    // tick() restarts everything together, at `t`, once the new files can play
   }
   dispose() {
     clearInterval(this.timer);
     this.cancelCount();
-    for (const v of this.voices.values()) v.dispose();
+    for (const v of this.all()) v.dispose();
     this.voices.clear();
   }
 }

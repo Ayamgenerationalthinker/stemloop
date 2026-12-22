@@ -41,5 +41,14 @@ def save_mp3_preview(wav_path, bitrate="256k"):
     return mp3
 
 
+def save_stream(wav_path, kbps=96):
+    """A light AAC copy for listening in the app (about a quarter of the 320k MP3's size).
+    Downloads stay full quality; this one only has to sound good while practising."""
+    m4a = str(Path(wav_path).with_suffix(".m4a"))
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav_path), "-c:a", "aac", "-b:a", f"{kbps}k",
+                    "-movflags", "+faststart", m4a], check=True)
+    return m4a
+
+
 def rms(x):
     return float(np.sqrt(np.mean(np.square(x)))) if x.size else 0.0

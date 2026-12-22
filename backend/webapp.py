@@ -235,8 +235,10 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(404, "Not found.")
         base = job_dir(data_dir, job_id) / "out"
         title = re.sub(r'[\\/:*?"<>|]', "", Path(job.get("filename", "song")).stem)[:100] or "song"
+        has_extra = "stem_guitar_mp3" in files or "stem_piano_mp3" in files
         names = {"stem_vocals_mp3": "Vocals", "stem_instrumental_mp3": "Instrumental", "stem_drums_mp3": "Drums",
-                 "stem_bass_mp3": "Bass", "stem_other_mp3": "Keys and other", "click_song_mp3": "Click",
+                 "stem_bass_mp3": "Bass", "stem_guitar_mp3": "Guitar", "stem_piano_mp3": "Piano and keys",
+                 "stem_other_mp3": "Other instruments" if has_extra else "Keys and other", "click_song_mp3": "Metronome",
                  "loop_mp3": "Loop"}
         tmp = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
@@ -265,7 +267,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         kw = {}
         if download:
             kw["filename"] = re.sub(r'[\\/:*?"<>|]', "", download)[:150] or target.name
-        return FileResponse(target, **kw)
+        # a song's files never change once made (a new key or mix gets a new name), so phones keep them
+        return FileResponse(target, headers={"cache-control": "public, max-age=604800, immutable"}, **kw)
 
     # ------------------------------------------------------------ key change and mix download
     from . import render as R
@@ -370,6 +373,17 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         return JSONResponse({"me": public(user), "packs": get_packs(), "payments": bool(paystack and paystack.enabled)},
                             headers={"cache-control": "no-store"})
 
+    @app.patch("/api/me")
+    def update_me(body: dict, request: Request):
+        user = need_user(request)
+        return {"me": public(auth_call(lambda: accounts.set_name(user, body.get("name"))))}
+
+    @app.post("/api/me/password")
+    def change_password(body: dict, request: Request):
+        user = need_user(request)
+        auth_call(lambda: accounts.change_password(user, body.get("current"), body.get("new")))
+        return {"ok": True}
+
     @app.get("/api/my/jobs")
     def my_jobs(request: Request):
         user = need_user(request)
@@ -425,11 +439,28 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     if site_dir and Path(site_dir).is_dir():
         site = Path(site_dir).resolve()
 
+        import gzip as _gzip
+        from fastapi.responses import Response
+        packed = {}  # path -> gzip bytes, made once per container
+        TEXT = {".js": "application/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8",
+                ".json": "application/json", ".svg": "image/svg+xml", ".ttf": "font/ttf", ".map": "application/json"}
+
+        def send(target, request, cache):
+            kind = TEXT.get(target.suffix)
+            if kind and "gzip" in request.headers.get("accept-encoding", ""):
+                if target not in packed:
+                    packed[target] = _gzip.compress(target.read_bytes(), 6)
+                return Response(packed[target], media_type=kind,
+                                headers={"content-encoding": "gzip", "vary": "accept-encoding", "cache-control": cache})
+            return FileResponse(target, headers={"cache-control": cache})
+
         @app.get("/{path:path}")
-        def site_file(path: str):
+        def site_file(path: str, request: Request):
             # the app is a single page: real files are served, every other path gets index.html
             target = (site / path).resolve()
             if path and site in target.parents and target.is_file():
-                return FileResponse(target)
-            return FileResponse(site / "index.html", headers={"cache-control": "no-cache"})
+                # files with a content hash in their name never change: keep them a year
+                hashed = path.startswith("_expo/static/") or path.startswith("assets/")
+                return send(target, request, "public, max-age=31536000, immutable" if hashed else "public, max-age=3600")
+            return send(site / "index.html", request, "no-cache")
     return app

@@ -79,11 +79,58 @@ def process_job(job_id: str):
     from pipeline.process import process
 
     def process_fn(src, out_dir, progress):
-        return process(src, out_dir, quality=QUALITY, progress=progress)
+        stems = None if GPU else parallel_separate(job_id, src, progress)
+        return process(src, out_dir, stems=stems, quality=QUALITY, progress=progress)
 
     from backend.accounts import Accounts
     refund = lambda job: Accounts(users).refund_song(job["uid"], job["paid_with"]) if job.get("uid") else None
     return run_job(DATA, jobs, job_id, process_fn, commit=volume.commit, reload=volume.reload, on_fail=refund)
+
+
+def parallel_separate(job_id, src, progress):
+    """Without a GPU: cut a long song into overlapping pieces, separate them all at once on
+    separate machines, then join them (pipeline/chunked.py). Short songs return None (one piece)."""
+    import numpy as np
+    from pipeline.audio import SR, load_audio
+    from pipeline.chunked import plan_chunks, stitch
+    from pipeline.separate import merge_small_parts
+    mix = load_audio(src)
+    plan = plan_chunks(mix.shape[1], SR)
+    if len(plan) == 1:
+        return None
+    progress("separating", 6)
+    volume.commit()  # the pieces' machines read the uploaded song from the shared volume
+    done = 0
+    for _ in separate_chunk.map([job_id] * len(plan), [str(src)] * len(plan), range(len(plan)),
+                                [a for a, _ in plan], [b for _, b in plan], order_outputs=False):
+        done += 1
+        progress("separating", 6 + int(50 * done / len(plan)))
+    volume.reload()
+    pieces = []
+    folder = Path(src).parent / "pieces"
+    for i, (a, b) in enumerate(plan):
+        with np.load(folder / f"{i}.npz") as z:
+            pieces.append((a, b, {k: z[k] for k in z.files}))
+    stems = merge_small_parts(stitch(pieces, mix.shape[1], SR))
+    import shutil
+    shutil.rmtree(folder, ignore_errors=True)
+    return stems
+
+
+@app.function(image=gpu_image, cpu=8.0, memory=12288, timeout=30 * 60, volumes={DATA: volume}, max_containers=12)
+def separate_chunk(job_id: str, src: str, i: int, a: int, b: int):
+    """One piece of a song: the full separation, guitar and piano kept (decided later for the whole song)."""
+    import numpy as np
+    from pipeline.audio import load_audio, SR
+    from pipeline.separate import separate
+    volume.reload()
+    mix = load_audio(src)[:, a:b]
+    stems = separate(mix, SR, quality=QUALITY, keep_all_parts=True)
+    folder = Path(src).parent / "pieces"
+    folder.mkdir(exist_ok=True)
+    np.savez(folder / f"{i}.npz", **{k: v.astype(np.float32) for k, v in stems.items()})
+    volume.commit()
+    return i
 
 
 @app.function(image=gpu_image, cpu=6, memory=6144, volumes={DATA: volume}, timeout=20 * 60)

@@ -167,3 +167,27 @@ def test_plans_stack_and_fair_use():
     user = a.user_for(tok); user["pass_until"] = time.time() - 1; a._save(user)   # expired
     assert A.public(a.user_for(tok))["pass_until"] is None
     assert a.charge_song(u, minutes=3) == "welcome"
+
+
+def test_account_details_and_history(tmp_path):
+    store, ps = {}, FakePaystack()
+    app = create_app(tmp_path, store, spawn=lambda jid: None, accounts=Accounts({}), paystack=ps)
+    c = TestClient(app)
+    tok = c.post("/api/auth/signup", json={"name": "Ama", "email": "ama@example.com", "password": "longpassword"}).json()["token"]
+    H = {"authorization": f"Bearer {tok}"}
+    assert c.patch("/api/me", json={"name": "Ama Mensah"}, headers=H).json()["me"]["name"] == "Ama Mensah"
+    assert c.patch("/api/me", json={"name": " "}, headers=H).status_code == 400
+    assert c.post("/api/me/password", json={"current": "wrong", "new": "newpassword1"}, headers=H).status_code == 403
+    assert c.post("/api/me/password", json={"current": "longpassword", "new": "short"}, headers=H).status_code == 400
+    assert c.post("/api/me/password", json={"current": "longpassword", "new": "newpassword1"}, headers=H).status_code == 200
+    assert c.post("/api/auth/login", json={"email": "ama@example.com", "password": "newpassword1"}).status_code == 200
+    assert c.post("/api/auth/login", json={"email": "ama@example.com", "password": "longpassword"}).status_code == 401
+    # a payment shows in the history, once
+    start = c.post("/api/pay/start", json={"pack": "month"}, headers=H).json()
+    ps.results[start["reference"]] = {"status": "success", "amount": 4900, "currency": "GHS"}
+    c.get(f"/api/pay/confirm/{start['reference']}", headers=H); c.get(f"/api/pay/confirm/{start['reference']}", headers=H)
+    me = c.get("/api/me", headers=H).json()["me"]
+    assert len(me["payments"]) == 1 and me["payments"][0]["amount_ghs"] == 49 and me["payments"][0]["plan"] == "Monthly"
+    song = ("song.mp3", b"ID3" + b"0" * 5000, "audio/mpeg")
+    c.post("/api/jobs", files={"file": song}, headers=H)
+    assert c.get("/api/me", headers=H).json()["me"]["songs_this_month"] == 1

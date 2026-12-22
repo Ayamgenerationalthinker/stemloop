@@ -33,6 +33,7 @@ export default function JobScreen() {
   const [playing, setPlaying] = useState<string | null>(null); // key of what's loaded
   const [withClick, setWithClick] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const player = useAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
   const [minsLeft, setMinsLeft] = useState<number | null>(null);
@@ -181,13 +182,11 @@ export default function JobScreen() {
               </View>
             </View>
             <View style={{ flexDirection: "row", gap: 10 }}>
-              <Pressable onPress={() => save("all", u.all_zip, `${title} - stems.zip`)} accessibilityRole="button" accessibilityLabel="Download all"
-                style={({ pressed }) => ({ flex: wide ? undefined : 1, height: 50, paddingHorizontal: 22, borderRadius: 16, backgroundColor: C.blue, opacity: pressed ? 0.85 : 1,
+              <Pressable onPress={() => setExportOpen(true)} accessibilityRole="button" accessibilityLabel="Export"
+                style={({ pressed }) => ({ flex: wide ? undefined : 1, height: 50, paddingHorizontal: 24, borderRadius: 16, backgroundColor: C.blue, opacity: pressed ? 0.85 : 1,
                   flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 })}>
-                {busy === "all" ? <ActivityIndicator color={C.onBlue} /> : <>
-                  <DownloadIcon color={C.onBlue} size={18} />
-                  <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.onBlue }}>Download all</Text>
-                </>}
+                <DownloadIcon color={C.onBlue} size={18} />
+                <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.onBlue }}>Export</Text>
               </Pressable>
               <Pressable onPress={share} accessibilityRole="button" accessibilityLabel="Share"
                 style={({ pressed }) => ({ height: 50, paddingHorizontal: 20, borderRadius: 16, backgroundColor: C.chip, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
@@ -230,16 +229,17 @@ export default function JobScreen() {
 
           {/* mixer: every part together, each with its own volume */}
           <View style={{ marginTop: 26 }}>
-            <MixerView key={String(id)} wide={wide} busy={busy}
+            <MixerView key={String(id)} wide={wide} busy={busy} exportOpen={exportOpen} setExportOpen={setExportOpen} zipUrl={u.all_zip}
               song={{ id: String(id), title, duration: r.duration_seconds, bpm: r.bpm, meter: r.meter || Number(r.time_signature?.split("/")[0]) || 4,
                 key: r.key, downbeats: r.downbeats || [], chords: (r.chords || []) as [number, number, string][] }}
               parts={[
                 ...STEM_ORDER.filter((k) => k !== "instrumental" && u[`stem_${k}_mp3`]).map((k) => ({
-                  key: k, color: STEM[k].color, url: fileUrl(u[`stem_${k}_mp3`]), peaks: r.stem_peaks?.[k],
+                  // listen to the light stream; older songs only have the full-quality MP3
+                  key: k, color: STEM[k].color, url: fileUrl(u[`stem_${k}_play`] || u[`stem_${k}_mp3`]), peaks: r.stem_peaks?.[k],
                   title: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Other instruments" : STEM[k].title,
                   note: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Horns, strings, pads and the rest" : STEM[k].note,
                 })),
-                ...(u.click_song_mp3 ? [{ key: "click", color: STEM.click.color, url: fileUrl(u.click_song_mp3), title: STEM.click.title,
+                ...(u.click_song_mp3 ? [{ key: "click", color: STEM.click.color, url: fileUrl(u.click_song_play || u.click_song_mp3), title: STEM.click.title,
                   note: "A click on every beat, in time with the song", startGain: 0 }] : []),
               ]}
               onDownload={(p) => save(p.key, p.key === "click" ? u.click_song_mp3 : u[`stem_${p.key}_mp3`], `${title} - ${p.title}.mp3`)} />

@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .audio import SR, load_audio, save_wav, save_mp3_preview, to_mono
+from concurrent.futures import ThreadPoolExecutor
+from .audio import SR, load_audio, save_wav, save_mp3_preview, save_stream, to_mono
 from . import rhythm, click
 
 STEM_NAMES = ("vocals", "instrumental", "drums", "bass", "guitar", "piano", "other")
@@ -80,11 +81,13 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
             stem_peaks[name] = np.array([float(b.max()) if b.size else 0.0 for b in np.array_split(env, 64)])
     top = max([v.max() for v in stem_peaks.values()] + [1e-9])
     stem_peaks = {k: [round(float(x), 3) for x in (v / top) ** 0.6] for k, v in stem_peaks.items()}
-    for name in STEM_NAMES:
-        if name in stems:
-            p = save_wav(out / "stems" / f"{name}.flac", stems[name])
-            files[f"stem_{name}"] = p
-            files[f"stem_{name}_mp3"] = save_mp3_preview(p, "320k")
+    # full-quality FLAC + 320k MP3 for downloads, light AAC for listening; encoded in parallel
+    def encode(name):
+        p = save_wav(out / "stems" / f"{name}.flac", stems[name])
+        return name, p, save_mp3_preview(p, "320k"), save_stream(p, 96)
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
+        for name, p, mp3, m4a in pool.map(encode, [n for n in STEM_NAMES if n in stems]):
+            files[f"stem_{name}"], files[f"stem_{name}_mp3"], files[f"stem_{name}_play"] = p, mp3, m4a
 
     # 2. tempo and bars (for the click)
     progress("finding the tempo", 70)
@@ -122,6 +125,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     sc = click.song_click(rh["beats"], rh["downbeats"], bpm, meter, steady, duration, SR)
     files["click_song"] = save_wav(out / "click" / "click.flac", sc)
     files["click_song_mp3"] = save_mp3_preview(files["click_song"], "192k")
+    files["click_song_play"] = save_stream(files["click_song"], 64)
 
     # 3. the loop, full song length, with and without click
     progress("finishing the loop", 88)

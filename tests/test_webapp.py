@@ -106,7 +106,7 @@ def test_zip_and_peaks(setup):
     z = client.get(j["urls"]["all_zip"])
     assert z.status_code == 200 and "stems.zip" in z.headers["content-disposition"]
     names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
-    assert "My Song - Vocals.mp3" in names and "My Song - Click.mp3" in names, names
+    assert "My Song - Vocals.mp3" in names and "My Song - Metronome.mp3" in names, names
     assert client.get(f"/files/{uuid.uuid4().hex}/all.zip").status_code == 404
 
 
@@ -143,13 +143,14 @@ def test_key_change_and_mix_download(tmp_path):
     r = c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()
     assert r["status"] == "done"
     urls = r["urls"]
-    assert set(urls) >= {"stem_drums_mp3", "stem_bass_mp3", "stem_other_mp3"} and not any("click" in k for k in urls)
-    f = c.get(urls["stem_bass_mp3"])
+    assert set(urls) >= {"stem_drums_play", "stem_bass_play", "stem_other_play"} and not any("click" in k for k in urls)
+    f = c.get(urls["stem_bass_play"])
+    assert "immutable" in f.headers["cache-control"]
     assert f.status_code == 200 and len(f.content) > 10000
     # the bass really moved up by about 2 semitones
     import numpy as np, io, soundfile as sf
     def pitch_of(raw):
-        p = tmp_path / "x.mp3"; p.write_bytes(raw); w = tmp_path / "x.wav"
+        p = tmp_path / "x.audio"; p.write_bytes(raw); w = tmp_path / "x.wav"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(p), "-ac", "1", "-ar", "22050", str(w)], check=True)
         y, sr = sf.read(w)
         spec = np.abs(np.fft.rfft(y)); freqs = np.fft.rfftfreq(len(y), 1 / sr)
@@ -180,3 +181,16 @@ def test_key_change_and_mix_download(tmp_path):
     # signed out: no renders
     c.headers.pop("authorization")
     assert c.post(f"/api/jobs/{jid}/export", json=body).status_code == 401
+
+
+def test_site_is_compressed_and_cached(tmp_path):
+    site = tmp_path / "site"; (site / "_expo/static/js/web").mkdir(parents=True)
+    (site / "index.html").write_text("<html>" + "x" * 5000 + "</html>")
+    (site / "_expo/static/js/web/entry-abc.js").write_text("var a=1;" * 2000)
+    app = create_app(tmp_path / "d", {}, spawn=lambda j: None, site_dir=site)
+    c = TestClient(app)
+    r = c.get("/_expo/static/js/web/entry-abc.js", headers={"accept-encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip" and "immutable" in r.headers["cache-control"]
+    assert r.text.startswith("var a=1;")
+    r = c.get("/job/123", headers={"accept-encoding": "gzip"})
+    assert r.headers["cache-control"] == "no-cache" and r.text.startswith("<html>")

@@ -50,13 +50,13 @@ def render_pitch(out_dir, files, n):
         src = files.get(f"stem_{part}") or files.get(f"stem_{part}_mp3")
         if not src:
             return None
-        target = dest / f"{part}.mp3"
+        target = dest / f"{part}.m4a"          # for listening in the app: light AAC, like the originals
         if not target.is_file():
-            tmp = target.with_suffix(".part.mp3")
+            tmp = dest / f"{part}.part.m4a"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(out_dir / src), "-af", _shift(n, vocals=part == "vocals"),
-                            "-b:a", "256k", str(tmp)], check=True, timeout=900)
+                            "-c:a", "aac", "-b:a", "112k", "-movflags", "+faststart", str(tmp)], check=True, timeout=900)
             tmp.replace(target)
-        return f"stem_{part}_mp3", str(target.relative_to(out_dir))
+        return f"stem_{part}_play", str(target.relative_to(out_dir))
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         done = [r for r in pool.map(one, PARTS) if r]

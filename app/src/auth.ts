@@ -4,7 +4,9 @@ import { API } from "@/api";
 
 export type Me = { id: string; name: string; email: string; welcome: boolean; free_minutes_left: number;
   free_minutes_per_month: number; max_minutes: number; credits: number;
-  pass_until?: number | null; pass_plan?: string | null; pass_left?: number };
+  pass_until?: number | null; pass_plan?: string | null; pass_left?: number;
+  songs_this_month?: number; member_since?: number;
+  payments?: { ref: string; plan: string; amount_ghs: number; paid_at: number; until: number }[] };
 export type Pack = { id: string; kind?: "songs" | "pass"; songs?: number; days?: number; price_ghs: number; name?: string };
 type State = { ready: boolean; token: string | null; me: Me | null; packs: Pack[]; payments: boolean };
 

@@ -19,10 +19,11 @@ const LOOP_BARS = [2, 4, 8];
 const SPEEDS = { min: 0.5, max: 1.5, step: 0.05 };
 const KEY_RANGE = 6;
 
-export default function MixerView({ song, parts, wide, onDownload, busy }:
-  { song: Song; parts: Part[]; wide: boolean; onDownload: (p: Part) => void; busy: string | null }) {
+export default function MixerView({ song, parts, wide, onDownload, busy, exportOpen, setExportOpen, zipUrl }:
+  { song: Song; parts: Part[]; wide: boolean; onDownload: (p: Part) => void; busy: string | null;
+    exportOpen: boolean; setExportOpen: (o: boolean) => void; zipUrl?: string }) {
   const mixer = useRef<Mixer | null>(null);
-  const [st, setSt] = useState<MixState>({ ready: false, playing: false, time: 0, duration: song.duration, counting: 0 });
+  const [st, setSt] = useState<MixState>({ ready: false, playing: false, buffering: false, loading: 0, time: 0, duration: song.duration, counting: 0 });
   const [vol, setVol] = useState<Record<string, number>>(() => Object.fromEntries(parts.map((p) => [p.key, p.startGain ?? 0.85])));
   const [mute, setMute] = useState<Record<string, boolean>>({});
   const [solo, setSolo] = useState<Record<string, boolean>>({});
@@ -34,7 +35,6 @@ export default function MixerView({ song, parts, wide, onDownload, busy }:
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyErr, setKeyErr] = useState<string | null>(null);
   const [countBars, setCountBars] = useState(0);
-  const [exportOpen, setExportOpen] = useState(false);
   const pitched = useRef<Record<number, Record<string, string>>>({});
 
   // ---------- the engine
@@ -53,7 +53,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy }:
   // ---------- key change: the server renders every part in the new key once, then it's instant
   const tracksFor = useCallback((n: number) => parts.map((p) => ({
     key: p.key, gain: p.startGain ?? 0.85,
-    url: n !== 0 && pitched.current[n]?.[`stem_${p.key}_mp3`] ? fileUrl(pitched.current[n][`stem_${p.key}_mp3`]) : p.url,
+    url: n !== 0 && pitched.current[n]?.[`stem_${p.key}_play`] ? fileUrl(pitched.current[n][`stem_${p.key}_play`]) : p.url,
   })), [parts]);
   const keyTicket = useRef(0);
   const keyTimer = useRef<any>(null);
@@ -128,7 +128,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy }:
   const seekAt = (x: number) => { if (w && d) mixer.current?.seek((x / w) * d); };
   const nowKey = transposeKey(song.key, heard);
   const wantKey = transposeKey(song.key, semi);
-  const busyPlay = !st.ready && !st.playing && !st.counting;
+  const busyPlay = st.buffering;
 
   return (
     <View style={{ gap: 12 }}>
@@ -140,14 +140,18 @@ export default function MixerView({ song, parts, wide, onDownload, busy }:
       {/* transport */}
       <View style={{ borderRadius: 24, backgroundColor: C.card, padding: wide ? 20 : 16, gap: 14 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
-          <Pressable onPress={toggle} disabled={busyPlay}
+          <Pressable onPress={toggle}
             accessibilityRole="button" accessibilityLabel={st.playing || st.counting ? "Pause" : "Play all parts"}
             style={({ pressed }) => ({ width: 60, height: 60, borderRadius: 30, backgroundColor: C.blue, alignItems: "center", justifyContent: "center",
-              opacity: busyPlay ? 0.6 : pressed ? 0.85 : 1 })}>
+              opacity: pressed ? 0.85 : 1 })}>
             {busyPlay ? <ActivityIndicator color="#fff" /> : st.playing || st.counting ? <PauseIcon color="#fff" /> : <PlayIcon color="#fff" />}
           </Pressable>
           <View style={{ flex: 1 }}>
-            {st.counting ? (
+            {st.buffering ? (
+              <Text accessibilityLiveRegion="polite" style={{ fontFamily: F.bold, fontSize: 20, color: "#fff", letterSpacing: -0.3 }}>
+                {`Loading the parts… ${Math.round(st.loading * 100)}%`}
+              </Text>
+            ) : st.counting ? (
               <Text accessibilityLiveRegion="polite" style={{ fontFamily: F.bold, fontSize: 30, color: "#fff", letterSpacing: -0.5 }}>
                 {`Count-in ${st.counting}`}
               </Text>
@@ -234,11 +238,11 @@ export default function MixerView({ song, parts, wide, onDownload, busy }:
               ))}
             </View>
           </View>
-          <Pressable onPress={() => setExportOpen(true)} accessibilityRole="button" accessibilityLabel="Download your mix"
+          <Pressable onPress={() => setExportOpen(true)} accessibilityRole="button" accessibilityLabel="Export"
             style={({ pressed, hovered }: any) => ({ width: wide ? 150 : 118, borderRadius: 18, backgroundColor: hovered || pressed ? "#E6E9FF" : "#EEF0FF",
               padding: 12, justifyContent: "space-between" })}>
             <DownloadIcon color={C.blue} size={20} />
-            <Text style={{ fontFamily: F.semibold, fontSize: 14, lineHeight: 18, color: C.blue }}>{"Download\nyour mix"}</Text>
+            <Text style={{ fontFamily: F.semibold, fontSize: 14, lineHeight: 18, color: C.blue }}>{"Export\nthis mix"}</Text>
           </Pressable>
         </View>
       </View>
@@ -280,7 +284,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy }:
 
       <ExportSheet key={exportOpen ? JSON.stringify([vol, mute, solo, semi, speed]) : "closed"} open={exportOpen} onClose={() => setExportOpen(false)} song={song} parts={parts}
         gains={Object.fromEntries(parts.map((p) => [p.key, Math.round(effGain(p.key) * 1000) / 1000]))}
-        semi={semi} speed={speed} keyName={wantKey} />
+        semi={semi} speed={speed} keyName={wantKey} zipUrl={zipUrl} />
     </View>
   );
 }
@@ -344,64 +348,121 @@ function ChordLane({ chords, time, semi, keyName, wide, onSeek }:
 
 // ---------------------------------------------------------------- download your mix
 
-function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName }:
-  { open: boolean; onClose: () => void; song: Song; parts: Part[]; gains: Record<string, number>; semi: number; speed: number; keyName: string | null }) {
+function ExportSheet({ open, onClose, song, parts, gains, semi, speed, keyName, zipUrl }:
+  { open: boolean; onClose: () => void; song: Song; parts: Part[]; gains: Record<string, number>; semi: number; speed: number;
+    keyName: string | null; zipUrl?: string }) {
   // a fresh sheet (and state) each time it opens with new settings: see the key on <ExportSheet>
+  const [mode, setMode] = useState<"mix" | "tracks">("mix");
   const [state, setState] = useState<{ busy?: boolean; url?: string; error?: string }>({});
   const on = parts.filter((p) => gains[p.key] > 0.001);
+  const off = parts.filter((p) => gains[p.key] <= 0.001 && p.key !== "click");
+  const changed = semi !== 0 || speed !== 1;
 
-  const make = async () => {
+  const makeMix = async () => {
     setState({ busy: true });
     try {
       let r = await api(`/api/jobs/${song.id}/export`, { method: "POST", body: JSON.stringify({ gains, semitones: semi, speed }) });
       while (r.status === "working") {
-        await new Promise((res) => setTimeout(res, 1500));
+        await new Promise((res) => setTimeout(res, 1200));
         r = await api(`/api/jobs/${song.id}/export/${r.id}`);
       }
       if (r.status !== "done") throw new Error(r.error || "That didn't work. Try again.");
       setState({ url: r.url });
-      await download(fileUrl(r.url), `${song.title} - my mix.mp3`);
+      await download(fileUrl(r.url), `${song.title} - ${off.length ? `no ${off.map((p) => p.title.toLowerCase()).join(", ")}` : "mix"}.mp3`);
     } catch (e: any) { setState({ error: e.message }); }
+  };
+  const getZip = async () => {
+    if (!zipUrl) return;
+    setState({ busy: true });
+    try { await download(fileUrl(zipUrl), `${song.title} - separated tracks.zip`); setState({ url: zipUrl }); }
+    catch (e: any) { setState({ error: e.message || "That didn't work. Try again." }); }
+  };
+
+  const option = (m: "mix" | "tracks", title: string, body: string) => {
+    const sel = mode === m;
+    return (
+      <Pressable onPress={() => { setMode(m); setState({}); }} accessibilityRole="radio" accessibilityState={{ checked: sel }}
+        style={{ flex: 1, borderRadius: 16, borderWidth: 2, borderColor: sel ? C.blue : C.line, backgroundColor: sel ? "#F5F6FF" : C.bg, padding: 14, gap: 4 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ width: 18, height: 18, borderRadius: 9, borderWidth: 2, borderColor: sel ? C.blue : "#C5C8D2", alignItems: "center", justifyContent: "center" }}>
+            {sel ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: C.blue }} /> : null}
+          </View>
+          <Text style={{ fontFamily: F.bold, fontSize: 15, color: C.ink }}>{title}</Text>
+        </View>
+        <Text style={{ fontFamily: F.regular, fontSize: 12, lineHeight: 17, color: C.muted }}>{body}</Text>
+      </Pressable>
+    );
   };
 
   return (
     <Modal visible={open} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable onPress={onClose} accessibilityLabel="Close" style={{ flex: 1, backgroundColor: "rgba(21,22,28,0.35)", justifyContent: "center", padding: 20 }}>
-        <Pressable onPress={() => {}} style={{ width: "100%", maxWidth: 440, alignSelf: "center", backgroundColor: C.bg, borderRadius: 24, padding: 22,
-          shadowColor: "#15161C", shadowOpacity: 0.2, shadowRadius: 30, shadowOffset: { width: 0, height: 12 }, elevation: 12 }}>
-          <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: 22, letterSpacing: -0.5, color: C.ink }}>Download your mix</Text>
-          <Text style={{ marginTop: 6, fontFamily: F.regular, fontSize: 14, lineHeight: 20, color: C.muted }}>
-            One MP3 with the parts and volumes you have now.
-          </Text>
-          <View style={{ marginTop: 16, gap: 8 }}>
-            {on.length ? on.map((p) => (
-              <View key={p.key} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <InstrumentIcon name={p.key} color={p.color} size={18} />
-                <Text style={{ flex: 1, fontFamily: F.regular, fontSize: 14, color: C.ink }}>{p.title}</Text>
-                <Text style={{ fontFamily: F.semibold, fontSize: 13, color: C.muted }}>{`${Math.round(Math.sqrt(gains[p.key]) * 100)}%`}</Text>
-              </View>
-            )) : <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.danger }}>Turn up at least one part first.</Text>}
+      <Pressable onPress={onClose} accessibilityLabel="Close" style={{ flex: 1, backgroundColor: "rgba(21,22,28,0.4)", justifyContent: "center", padding: 18 }}>
+        <Pressable onPress={() => {}} style={{ width: "100%", maxWidth: 480, alignSelf: "center", backgroundColor: C.bg, borderRadius: 26, padding: 22,
+          shadowColor: "#15161C", shadowOpacity: 0.22, shadowRadius: 34, shadowOffset: { width: 0, height: 14 }, elevation: 12 }}>
+          <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: 22, letterSpacing: -0.5, color: C.ink }}>Export</Text>
+          <Text numberOfLines={1} style={{ marginTop: 2, fontFamily: F.regular, fontSize: 14, color: C.muted }}>{song.title}</Text>
+
+          <View accessibilityRole="radiogroup" style={{ marginTop: 16, flexDirection: "row", gap: 10 }}>
+            {option("mix", "Audio mix", "One file of what you hear")}
+            {option("tracks", "Separated tracks", "Every part as its own file")}
           </View>
-          <View style={{ marginTop: 14, flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-            {[semi ? `Key ${semi > 0 ? "+" : ""}${semi}${keyName ? ` (${pretty(keyName)})` : ""}` : "Original key",
-              speed !== 1 ? `Speed ${speed.toFixed(2)}x` : "Original speed"].map((t) => (
-              <View key={t} style={{ height: 28, paddingHorizontal: 10, borderRadius: 14, backgroundColor: C.chip, justifyContent: "center" }}>
-                <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.ink }}>{t}</Text>
+
+          {mode === "mix" ? (
+            <View style={{ marginTop: 16, borderRadius: 16, backgroundColor: "#F6F7FA", padding: 14, gap: 9 }}>
+              {on.length ? on.map((p) => (
+                <View key={p.key} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  <InstrumentIcon name={p.key} color={p.color} size={17} />
+                  <Text style={{ flex: 1, fontFamily: F.regular, fontSize: 14, color: C.ink }}>{p.title}</Text>
+                  <Text style={{ fontFamily: F.semibold, fontSize: 13, color: C.muted }}>{`${Math.round(Math.sqrt(gains[p.key]) * 100)}%`}</Text>
+                </View>
+              )) : <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.danger }}>Every part is muted. Turn one up first.</Text>}
+              {off.length ? (
+                <Text style={{ fontFamily: F.regular, fontSize: 12, lineHeight: 17, color: C.muted }}>
+                  {`Left out: ${off.map((p) => p.title).join(", ")}`}
+                </Text>
+              ) : null}
+              <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                {[semi ? `Key ${semi > 0 ? "+" : ""}${semi}${keyName ? ` (${pretty(keyName)})` : ""}` : "Original key",
+                  speed !== 1 ? `Speed ${speed.toFixed(2)}x` : "Original speed", "MP3 320 kbps"].map((t) => (
+                  <View key={t} style={{ height: 26, paddingHorizontal: 10, borderRadius: 13, backgroundColor: C.bg, justifyContent: "center" }}>
+                    <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.ink }}>{t}</Text>
+                  </View>
+                ))}
               </View>
-            ))}
-          </View>
-          {state.error ? <Text style={{ marginTop: 14, fontFamily: F.semibold, fontSize: 13, color: C.danger }}>{state.error}</Text> : null}
-          <View style={{ marginTop: 20, flexDirection: "row", gap: 10 }}>
+            </View>
+          ) : (
+            <View style={{ marginTop: 16, borderRadius: 16, backgroundColor: "#F6F7FA", padding: 14, gap: 9 }}>
+              {parts.filter((p) => p.key !== "click").map((p) => (
+                <View key={p.key} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  <InstrumentIcon name={p.key} color={p.color} size={17} />
+                  <Text style={{ flex: 1, fontFamily: F.regular, fontSize: 14, color: C.ink }}>{p.title}</Text>
+                </View>
+              ))}
+              <Text style={{ fontFamily: F.regular, fontSize: 12, lineHeight: 17, color: C.muted }}>
+                {`All parts plus the instrumental and the metronome, as MP3s in one zip${changed ? ", in the original key and speed" : ""}.`}
+              </Text>
+            </View>
+          )}
+
+          {state.error ? <Text style={{ marginTop: 12, fontFamily: F.semibold, fontSize: 13, color: C.danger }}>{state.error}</Text> : null}
+          <View style={{ marginTop: 18, flexDirection: "row", gap: 10 }}>
             <Pressable onPress={onClose} accessibilityRole="button"
-              style={{ flex: 1, height: 50, borderRadius: 16, backgroundColor: C.chip, alignItems: "center", justifyContent: "center" }}>
+              style={{ flex: 1, height: 52, borderRadius: 16, backgroundColor: C.chip, alignItems: "center", justifyContent: "center" }}>
               <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>{state.url ? "Done" : "Cancel"}</Text>
             </Pressable>
-            <Pressable onPress={state.url ? () => download(fileUrl(state.url!), `${song.title} - my mix.mp3`) : make}
-              disabled={state.busy || !on.length} accessibilityRole="button" accessibilityLabel={state.url ? "Download again" : "Make MP3"}
-              style={{ flex: 1.4, height: 50, borderRadius: 16, backgroundColor: C.blue, opacity: !on.length ? 0.5 : 1,
+            <Pressable onPress={mode === "mix" ? (state.url ? () => download(fileUrl(state.url!), `${song.title} - mix.mp3`) : makeMix) : getZip}
+              disabled={state.busy || (mode === "mix" && !on.length)} accessibilityRole="button"
+              accessibilityLabel={mode === "mix" ? (state.url ? "Download again" : "Export audio mix") : "Download zip"}
+              style={{ flex: 1.5, height: 52, borderRadius: 16, backgroundColor: C.blue, opacity: mode === "mix" && !on.length ? 0.5 : 1,
                 alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 8 }}>
-              {state.busy ? <><ActivityIndicator color="#fff" /><Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#fff" }}>Making MP3…</Text></>
-                : <Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#fff" }}>{state.url ? "Download again" : "Make MP3"}</Text>}
+              {state.busy ? <><ActivityIndicator color="#fff" /><Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#fff" }}>
+                {mode === "mix" ? "Mixing…" : "Preparing…"}</Text></>
+                : <>
+                  <DownloadIcon color="#fff" size={18} />
+                  <Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#fff" }}>
+                    {mode === "mix" ? (state.url ? "Download again" : "Export audio mix") : "Download zip"}
+                  </Text>
+                </>}
             </Pressable>
           </View>
         </Pressable>

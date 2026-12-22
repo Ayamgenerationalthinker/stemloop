@@ -76,7 +76,10 @@ def public(user):
             "credits": user.get("credits", 0),
             "pass_until": user.get("pass_until") if active else None,
             "pass_plan": user.get("pass_plan") if active else None,
-            "pass_left": max(0, PASS_CAP - _pass_used(user)) if active else 0}
+            "pass_left": max(0, PASS_CAP - _pass_used(user)) if active else 0,
+            "songs_this_month": user.get("songs_count", 0) if user.get("songs_month") == _month() else 0,
+            "member_since": user.get("created"),
+            "payments": list(reversed(user.get("payments", [])))[:20]}
 
 
 class Accounts:
@@ -177,6 +180,9 @@ class Accounts:
             left = max(0.0, FREE_MINUTES - user["free_minutes"])
             raise AuthError(f"This song is {cost:g} minutes and you have {left:g} free minutes left this month. "
                             "Go Unlimited to keep going.", 402)
+        if user.get("songs_month") != _month():
+            user["songs_month"], user["songs_count"] = _month(), 0
+        user["songs_count"] += 1
         self._save(user)
         return used
 
@@ -199,6 +205,26 @@ class Accounts:
         elif used == "pass" and user.get("pass_month") == _month():
             user["pass_used"] = max(0, user.get("pass_used", 0) - 1)
         self._save(user)
+
+    def set_name(self, user, name):
+        name = (name or "").strip()[:80]
+        if not name:
+            raise AuthError("Enter your name.")
+        user = self._fresh(user)
+        user["name"] = name
+        self._save(user)
+        return user
+
+    def change_password(self, user, current, new):
+        user = self._fresh(user)
+        if not hmac.compare_digest(_hash(current or "", user["salt"]), user["pw"]):
+            raise AuthError("Your current password isn't right.", 403)
+        if len(new or "") < 8:
+            raise AuthError("Use a new password of at least 8 characters.")
+        user["salt"] = secrets.token_hex(16)
+        user["pw"] = _hash(new, user["salt"])
+        self._save(user)
+        return user
 
     def add_jobs(self, user, job_id):
         user = self._fresh(user)
@@ -239,6 +265,9 @@ class Accounts:
                     user["pass_until"] = now
                 user["pass_until"] = user["pass_until"] + int(pack.get("days", 30)) * 86400
                 user["pass_plan"] = pack.get("name") or pack["id"]
+                user.setdefault("payments", []).append({"ref": reference, "plan": user["pass_plan"],
+                    "amount_ghs": pack["price_ghs"], "paid_at": time.time(), "until": user["pass_until"]})
+                user["payments"] = user["payments"][-50:]
             else:
                 user["credits"] = user.get("credits", 0) + int(pack["songs"])
             self._save(user)

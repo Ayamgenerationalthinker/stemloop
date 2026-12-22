@@ -52,7 +52,8 @@ export default function TopBar({ maxWidth = 1120 }: { maxWidth?: number }) {
                 </Text>
               </View>
               {[
-                { t: unlimited ? "Your plan" : "Go Unlimited", f: () => router.push("/plans") },
+                { t: "Account", f: () => router.push("/account") },
+                { t: unlimited ? "Add more time" : "Go Unlimited", f: () => router.push("/plans") },
                 { t: "Sign out", f: () => signOut() },
               ].map((x) => (
                 <Pressable key={x.t} onPress={() => { setOpen(false); x.f(); }} accessibilityRole="menuitem"

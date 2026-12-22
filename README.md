@@ -86,3 +86,14 @@ python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
 - Download all (zip), or each part on its own.
 - Sign-in photo: "A Band Performing in a Recording Studio" by cottonbro studio, Pexels (free to use under
   the Pexels license), saved in `app/assets/images/signin-band.jpg`.
+
+## Speed
+
+- Listening uses light AAC streams (`stem_*_play`, about a quarter of the 320k MP3); downloads stay full quality.
+- Song files and the app's hashed scripts are cached by browsers; scripts are sent gzip-compressed.
+- Play never waits: pressing play loads every part (iPhones only load then), shows "Loading the parts… %",
+  and starts them together. A part that runs dry pauses everything until it's back.
+- Without a GPU, songs over 110 s are cut into overlapping ~70 s pieces separated at the same time on
+  separate machines (`separate_chunk`), then joined with cross-fades (`pipeline/chunked.py`).
+- Export like Moises: "Audio mix" (one file of what you hear, mutes/volumes/key/speed) or
+  "Separated tracks" (every part in one zip).
