@@ -71,11 +71,13 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         finally:
             done.set()
     from .separate import stem_presence
+    basic = quality == "basic" or bool(stems.pop("_basic", False))
     presence = stem_presence(stems)
+    keep = ("vocals", "instrumental") if basic else STEM_NAMES      # free songs: vocals and the rest
 
     progress("saving stems", 60)
     stem_peaks = {}
-    for name in STEM_NAMES:
+    for name in keep:
         if name in stems:  # a small waveform outline for the app (64 bars, shared scale)
             env = np.abs(stems[name]).max(0) if stems[name].ndim == 2 else np.abs(stems[name])
             stem_peaks[name] = np.array([float(b.max()) if b.size else 0.0 for b in np.array_split(env, 64)])
@@ -86,7 +88,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         p = save_wav(out / "stems" / f"{name}.flac", stems[name])
         return name, p, save_mp3_preview(p, "320k"), save_stream(p, 96)
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
-        for name, p, mp3, m4a in pool.map(encode, [n for n in STEM_NAMES if n in stems]):
+        for name, p, mp3, m4a in pool.map(encode, [n for n in keep if n in stems]):
             files[f"stem_{name}"], files[f"stem_{name}_mp3"], files[f"stem_{name}_play"] = p, mp3, m4a
 
     # 2. tempo and bars (for the click)
@@ -107,6 +109,8 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         key = None
     from .chords import detect_chords
     progress("finding the chords", 74)
+    if basic:
+        harm = 0                                   # chords, parts and the click are Unlimited features
     try:
         chords = detect_chords(harm, SR, rh["beats"], bass, key["key"] if key else None, duration) if not isinstance(harm, int) else []
     except Exception:
@@ -131,9 +135,10 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
 
     progress("making the click", 80)
     sc = click.song_click(rh["beats"], rh["downbeats"], bpm, meter, steady, duration, SR)
-    files["click_song"] = save_wav(out / "click" / "click.flac", sc)
-    files["click_song_mp3"] = save_mp3_preview(files["click_song"], "192k")
-    files["click_song_play"] = save_stream(files["click_song"], 64)
+    if not basic:
+        files["click_song"] = save_wav(out / "click" / "click.flac", sc)
+        files["click_song_mp3"] = save_mp3_preview(files["click_song"], "192k")
+        files["click_song_play"] = save_stream(files["click_song"], 64)
 
     # 3. the loop, full song length, with and without click
     progress("finishing the loop", 88)
@@ -171,7 +176,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "beat_tracker": rh["method"], "stem_levels": presence, "loop_peaks": loop_peaks, "stem_peaks": stem_peaks,
         "key": key["key"] if key else None, "key_confidence": key["confidence"] if key else None,
         "beats": [round(float(b), 3) for b in rh["beats"]], "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
-        "meter": meter, "chords": chords, "sections": sections,
+        "meter": meter, "chords": chords, "sections": [] if basic else sections, "tier": "basic" if basic else "full",
         "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
         "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
     }

@@ -12,6 +12,7 @@ export type Report = {
   key?: string | null; key_confidence?: number | null; downbeats?: number[]; beats?: number[]; meter?: number;
   chords?: [number, number, string][];
   sections?: { start: number; end: number; name: string; kind: string }[];
+  tier?: "basic" | "full";
 };
 export type Job = {
   status: "queued" | "processing" | "done" | "error" | "deleted";

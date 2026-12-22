@@ -13,7 +13,7 @@ const FEATURES: { icon: string; title: string; text: string }[] = [
   { icon: "piano", title: "Chords and key", text: "In time with the song" },
   { icon: "click", title: "Speed and count-in", text: "Practise at your pace" },
   { icon: "guitar", title: "Change the key", text: "Every part moves together" },
-  { icon: "drums", title: "Export", text: "Your mix, or every part in a zip" },
+  { icon: "drums", title: "Export and links", text: "Your mix, a zip, songs from links" },
 ];
 const PAY_WITH = ["MTN MoMo", "Telecel Cash", "AT Money", "Visa", "Mastercard"];
 const FAQ = [
@@ -184,7 +184,7 @@ export default function Plans() {
               <View style={{ borderRadius: 18, backgroundColor: "#F6F7FA", padding: 16 }}>
                 <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Free plan</Text>
                 <Text style={{ marginTop: 3, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>
-                  {`Your first song is free, any length. Then ${fmtMin(me?.free_minutes_per_month ?? 10)} free minutes of songs every month.`}
+                  {`Your first song is free with everything in it. After that you get ${fmtMin(me?.free_minutes_per_month ?? 10)} free minutes of songs a month, split into vocals and the rest. Every other part and tool is Unlimited.`}
                   {me && !active && !me.welcome ? (me.free_minutes_left >= 0.5 ? ` You have ${fmtMin(me.free_minutes_left)} minutes left this month.` : " You've used this month's free minutes.") : ""}
                   {active ? ` Your Unlimited plan runs until ${passEnds(me)}.` : ""}
                 </Text>

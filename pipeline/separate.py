@@ -154,6 +154,12 @@ def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct:
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     shifts = 1 if device == "cuda" else 0
 
+    if quality == "basic":
+        # free plan: one quick model (about a quarter of the work), vocals and the rest only
+        hd = _run_demucs("htdemucs", audio, sr, device, 0)
+        vocals = hd["vocals"]
+        return {"vocals": vocals, "instrumental": (audio - vocals).astype(np.float32),
+                "drums": hd["drums"], "bass": hd["bass"], "other": hd["other"], "_basic": True}
     split = _vocals_split(audio, sr) if quality == "high" else None
     if split is not None:
         vocals, instrumental = split
@@ -180,6 +186,6 @@ def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct:
 
 def stem_presence(stems):
     """Loudness of each instrument stem relative to the loudest one (0..1)."""
-    levels = {k: float(np.sqrt(np.mean(v ** 2))) for k, v in stems.items() if k not in ("instrumental", "loop")}
+    levels = {k: float(np.sqrt(np.mean(v ** 2))) for k, v in stems.items() if k not in ("instrumental", "loop", "_basic")}
     top = max(levels.values()) or 1.0
     return {k: round(v / top, 3) for k, v in levels.items()}

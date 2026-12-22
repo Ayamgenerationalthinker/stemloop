@@ -27,6 +27,7 @@ def download_models():
     """Bake all model weights into the image so a job starts fast."""
     from demucs.pretrained import get_model
     get_model("htdemucs_ft")
+    get_model("htdemucs")          # the quick model for free-plan songs
     get_model("htdemucs_6s")
     from audio_separator.separator import Separator
     Separator(model_file_dir=MODEL_DIR).load_model(model_filename="model_bs_roformer_ep_317_sdr_12.9755.ckpt")
@@ -79,72 +80,101 @@ def _paystack():
     return Paystack("" if key in ("", "none") else key)
 
 
-@app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=None if GPU else 8.0, memory=None if GPU else 16384,
-              timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=4)
+# Without a GPU this machine only coordinates: the heavy separation runs on the piece machines,
+# so it stays small (Modal bills what a machine reserves, even while it waits).
+@app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=None if GPU else 2.0, memory=None if GPU else 12288,
+              timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=8)
 def process_job(job_id: str):
     from backend.webapp import run_job
     from pipeline.process import process
+    quality = "basic" if (jobs.get(job_id) or {}).get("tier") == "basic" else QUALITY
 
     def process_fn(src, out_dir, progress):
         stems = None
-        if not GPU:
+        if not GPU or quality == "basic":
             try:
-                stems = parallel_separate(job_id, src, progress)
-            except Exception:  # never lose a song to the fast path: fall back to one machine
+                stems = parallel_separate(job_id, src, progress, quality)
+            except Exception:  # never lose a song to the fast path: one big machine does it all
                 import traceback
                 print("parallel separation failed, using one machine", traceback.format_exc())
-                stems = None
-        return process(src, out_dir, stems=stems, quality=QUALITY, progress=progress)
+                progress("separating", 8)
+                separate_whole.remote(job_id, str(src), quality)
+                stems = _load_pieces(src, [(0, None)])[0][2]
+                if quality == "basic":
+                    stems["_basic"] = True
+                else:
+                    from pipeline.separate import merge_small_parts
+                    stems = merge_small_parts(stems)
+        return process(src, out_dir, stems=stems, quality=quality, progress=progress)
 
     from backend.accounts import Accounts
     refund = lambda job: Accounts(account_store()).refund_song(job["uid"], job["paid_with"]) if job.get("uid") else None
     return run_job(DATA, jobs, job_id, process_fn, commit=volume.commit, reload=volume.reload, on_fail=refund)
 
 
-def parallel_separate(job_id, src, progress):
-    """Without a GPU: cut a long song into overlapping pieces, separate them all at once on
-    separate machines, then join them (pipeline/chunked.py). Short songs return None (one piece)."""
+def _load_pieces(src, plan):
+    import numpy as np
+    volume.reload()
+    out = []
+    folder = Path(src).parent / "pieces"
+    for i, (a, b) in enumerate(plan):
+        with np.load(folder / f"{i}.npz") as z:
+            out.append((a, b, {k: z[k] for k in z.files}))
+    return out
+
+
+def parallel_separate(job_id, src, progress, quality=None):
+    """Without a GPU: cut the song into overlapping pieces, separate them all at once on
+    separate machines, then join them (pipeline/chunked.py). A short song is one piece."""
+    quality = quality or QUALITY
     import numpy as np
     from pipeline.audio import SR, load_audio
     from pipeline.chunked import plan_chunks, stitch
     from pipeline.separate import merge_small_parts
     mix = load_audio(src)
     plan = plan_chunks(mix.shape[1], SR)
-    if len(plan) == 1:
-        return None
     progress("separating", 6)
     volume.commit()  # the pieces' machines read the uploaded song from the shared volume
     done = 0
     for _ in separate_chunk.map([job_id] * len(plan), [str(src)] * len(plan), range(len(plan)),
-                                [a for a, _ in plan], [b for _, b in plan], order_outputs=False):
+                                [a for a, _ in plan], [b for _, b in plan], [quality] * len(plan), order_outputs=False):
         done += 1
         progress("separating", 6 + int(50 * done / len(plan)))
-    volume.reload()
-    pieces = []
+    pieces = _load_pieces(src, plan)
     folder = Path(src).parent / "pieces"
-    for i, (a, b) in enumerate(plan):
-        with np.load(folder / f"{i}.npz") as z:
-            pieces.append((a, b, {k: z[k] for k in z.files}))
-    stems = merge_small_parts(stitch(pieces, mix.shape[1], SR))
+    if len(plan) == 1:
+        stems = pieces[0][2]
+    else:
+        stems = stitch(pieces, mix.shape[1], SR)
+    stems = stems if quality == "basic" else merge_small_parts(stems)
+    if quality == "basic":
+        stems["_basic"] = True
     import shutil
     shutil.rmtree(folder, ignore_errors=True)
     return stems
 
 
 @app.function(image=gpu_image, cpu=8.0, memory=12288, timeout=30 * 60, volumes={DATA: volume}, max_containers=PIECES_MAX)
-def separate_chunk(job_id: str, src: str, i: int, a: int, b: int):
+def separate_chunk(job_id: str, src: str, i: int, a: int, b, quality: str = None):
     """One piece of a song: the full separation, guitar and piano kept (decided later for the whole song)."""
     import numpy as np
     from pipeline.audio import load_audio, SR
     from pipeline.separate import separate
     volume.reload()
     mix = load_audio(src)[:, a:b]
-    stems = separate(mix, SR, quality=QUALITY, keep_all_parts=True)
+    stems = separate(mix, SR, quality=quality or QUALITY, keep_all_parts=True)
+    stems.pop("_basic", None)
     folder = Path(src).parent / "pieces"
     folder.mkdir(exist_ok=True)
     np.savez(folder / f"{i}.npz", **{k: v.astype(np.float32) for k, v in stems.items()})
     volume.commit()
     return i
+
+
+@app.function(image=gpu_image, cpu=8.0, memory=16384, timeout=60 * 60, volumes={DATA: volume}, max_containers=2)
+def separate_whole(job_id: str, src: str, quality: str):
+    """Backup: the whole song on one big machine, only if the pieces failed."""
+    return separate_chunk.local(job_id, src, 0, 0, None, quality)
 
 
 @app.function(image=gpu_image, cpu=6, memory=6144, volumes={DATA: volume}, timeout=20 * 60)

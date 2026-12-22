@@ -252,7 +252,9 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             store[budget_key] = store.get(budget_key, 0) + minutes
         store[job_id] = {"status": "queued", "stage": "starting", "progress": 1,
                          "filename": name, "created": time.time(), "updated": time.time(),
-                         "uid": user["id"], "paid_with": paid_with}
+                         "uid": user["id"], "paid_with": paid_with,
+                         # the first song and Unlimited get everything; free minutes get vocals and the rest
+                         "tier": "basic" if str(paid_with).startswith("free:") else "full"}
         commit()
         try:
             spawn(job_id)
@@ -268,6 +270,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         """Add a song from a share link: our server downloads it, the phone sends nothing."""
         from .fetchlink import LinkError, fetch
         user = need_user(request)
+        if not accounts.has_paid(user):
+            raise HTTPException(402, "Adding songs from a link is part of Unlimited.")
         url = str((body or {}).get("url") or "").strip()
         if not url or len(url) > 2000:
             raise HTTPException(400, "Paste a link to a song file.")
@@ -304,9 +308,14 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if job.get("status") == "done" and job.get("report"):
             for k, p in job["report"].get("files", {}).items():
                 urls[k] = f"/files/{job_id}/{p}?v=1"
-            urls["all_zip"] = f"/files/{job_id}/all.zip"
+            if job.get("tier") != "basic":
+                urls["all_zip"] = f"/files/{job_id}/all.zip"
         out["urls"] = urls
         return JSONResponse(out, headers={"cache-control": "no-store"})
+
+    def need_full(job, what):
+        if job.get("tier") == "basic" or (job.get("report") or {}).get("tier") == "basic":
+            raise HTTPException(402, f"{what} is part of Unlimited. Go Unlimited to use it on your songs.")
 
     @app.get("/files/{job_id}/all.zip")
     def get_zip(job_id: str, download: str | None = None):
@@ -319,6 +328,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         files = (job.get("report") or {}).get("files") or {}
         if job.get("status") != "done" or not files:
             raise HTTPException(404, "Not found.")
+        need_full(job, "Downloading every part")
         base = job_dir(data_dir, job_id) / "out"
         title = re.sub(r'[\\/:*?"<>|]', "", Path(job.get("filename", "song")).stem)[:100] or "song"
         has_extra = "stem_guitar_mp3" in files or "stem_piano_mp3" in files
@@ -387,7 +397,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     @app.post("/api/jobs/{job_id}/pitch")
     def pitch_start(job_id: str, body: dict, request: Request):
         user = need_user(request)
-        done_job(job_id)
+        need_full(done_job(job_id), "Changing the key")
         try:
             n = R.check_semitones(body.get("semitones", 0))
         except (TypeError, ValueError) as e:
@@ -412,7 +422,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     @app.post("/api/jobs/{job_id}/export")
     def export_start(job_id: str, body: dict, request: Request):
         user = need_user(request)
-        done_job(job_id)
+        need_full(done_job(job_id), "Exporting your mix")
         try:
             gains, n, speed = R.check_export(body.get("gains"), body.get("semitones", 0), body.get("speed", 1))
         except (TypeError, ValueError) as e:

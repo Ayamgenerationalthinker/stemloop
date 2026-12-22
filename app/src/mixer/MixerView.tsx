@@ -23,9 +23,9 @@ const LOOP_BARS = [2, 4, 8];
 const SPEEDS = { min: 0.5, max: 1.5, step: 0.05 };
 const KEY_RANGE = 6;
 
-export default function MixerView({ song, parts, wide, onDownload, busy, exportOpen, setExportOpen, zipUrl }:
+export default function MixerView({ song, parts, wide, onDownload, busy, exportOpen, setExportOpen, zipUrl, basic = false, onUnlock }:
   { song: Song; parts: Part[]; wide: boolean; onDownload: (p: Part) => void; busy: string | null;
-    exportOpen: boolean; setExportOpen: (o: boolean) => void; zipUrl?: string }) {
+    exportOpen: boolean; setExportOpen: (o: boolean) => void; zipUrl?: string; basic?: boolean; onUnlock?: () => void }) {
   const mixer = useRef<Mixer | null>(null);
   const [st, setSt] = useState<MixState>({ ready: false, playing: false, buffering: false, loading: 0, time: 0, duration: song.duration, counting: 0 });
   const [vol, setVol] = useState<Record<string, number>>(() => Object.fromEntries(parts.map((p) => [p.key, p.startGain ?? 0.85])));
@@ -156,7 +156,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
 
   return (
     <View style={{ gap: 12 }}>
-      {song.chords.length ? (
+      {!basic && song.chords.length ? (
         <ChordLane chords={song.chords} time={st.time} semi={heard} keyName={nowKey} wide={wide} shape={shape} setShape={setShape}
           capo={capo} setCapo={setCapo} onSeek={(t) => mixer.current?.seek(t)} />
       ) : null}
@@ -224,7 +224,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
         </View>
 
         {/* the parts of the song: tap one to repeat it */}
-        {song.sections?.length ? (
+        {!basic && song.sections?.length ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
             {song.sections.map((s, i) => {
               const now = st.time >= s.start && st.time < s.end;
@@ -244,7 +244,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
         ) : null}
 
         {/* loop: bars, or your own start and end */}
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        {basic ? null : <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <Text style={{ fontFamily: F.semibold, fontSize: 13, color: C.cardMuted, marginRight: 2 }}>Loop</Text>
           <Chip on={!range && pointA === null} label="Off" onPress={loopOff} />
           {LOOP_BARS.map((n) => <Chip key={n} on={loopBars === n && !custom} label={`${n} bars`} onPress={() => startLoop(n)} />)}
@@ -256,7 +256,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
               <Chip label="›" onPress={() => moveLoop(1)} a11y="Move loop forward one bar" />
             </View>
           ) : null}
-        </View>
+        </View>}
         {pointA !== null ? (
           <Text accessibilityLiveRegion="polite" style={{ marginTop: -4, fontFamily: F.regular, fontSize: 12, color: C.cardMuted }}>
             {`Start marked at ${fmt(pointA)}. Play on and tap Set B where the loop should end.`}
@@ -269,8 +269,9 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
         ) : null}
       </View>
 
-      {/* practice controls: speed, key, count-in, download your mix */}
-      <View style={{ flexDirection: wide ? "row" : "column", gap: 10 }}>
+      {/* practice controls: speed, key, count-in, download your mix (Unlimited) */}
+      {basic ? <Unlock wide={wide} onUnlock={onUnlock} /> : null}
+      {basic ? null : <View style={{ flexDirection: wide ? "row" : "column", gap: 10 }}>
         <View style={{ flexDirection: "row", gap: 10, flex: wide ? 1 : undefined }}>
           <Stepper label="Speed" value={`${speed.toFixed(2)}x`} sub={`${Math.round(song.bpm * speed)} BPM`}
             canDown={speed > SPEEDS.min + 1e-6} canUp={speed < SPEEDS.max - 1e-6} changed={speed !== 1}
@@ -304,7 +305,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
             <Text style={{ fontFamily: F.semibold, fontSize: 14, lineHeight: 18, color: C.blue }}>{"Export\nthis mix"}</Text>
           </Pressable>
         </View>
-      </View>
+      </View>}
       {keyErr ? <Text accessibilityLiveRegion="polite" style={{ fontFamily: F.semibold, fontSize: 13, color: C.danger }}>{keyErr}</Text> : null}
 
       {/* one row per part */}
@@ -622,5 +623,35 @@ function Toggle({ label, on, color, onPress, a11y }: { label: string; on: boolea
         backgroundColor: on ? color : C.chip }}>
       <Text style={{ fontFamily: F.bold, fontSize: 13, color: on ? "#fff" : C.muted }}>{label}</Text>
     </Pressable>
+  );
+}
+
+// a free-plan song: what Unlimited adds, and one way to get it
+function Unlock({ wide, onUnlock }: { wide: boolean; onUnlock?: () => void }) {
+  const items = ["Drums, bass, guitar, piano and every other part", "Chords in time, with guitar and piano shapes",
+    "Change the key and the speed", "Song sections and loops", "Click and count-in", "Export your own mix"];
+  return (
+    <View style={{ borderRadius: 24, borderWidth: 1, borderColor: C.line, padding: wide ? 22 : 18, gap: 14 }}>
+      <View>
+        <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: 18, color: C.ink }}>This song has vocals and the rest</Text>
+        <Text style={{ marginTop: 4, fontFamily: F.regular, fontSize: 14, lineHeight: 20, color: C.muted }}>
+          Free songs are split into two parts. Unlimited gives every song all of this:
+        </Text>
+      </View>
+      <View style={{ gap: 8 }}>
+        {items.map((t) => (
+          <View key={t} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: "#E4E7FF", alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ fontFamily: F.bold, fontSize: 11, color: C.blue }}>✓</Text>
+            </View>
+            <Text style={{ flex: 1, fontFamily: F.regular, fontSize: 14, color: C.ink }}>{t}</Text>
+          </View>
+        ))}
+      </View>
+      <Pressable onPress={onUnlock} accessibilityRole="button"
+        style={({ pressed }) => ({ height: 50, borderRadius: 16, backgroundColor: C.blue, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
+        <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.onBlue }}>See Unlimited</Text>
+      </Pressable>
+    </View>
   );
 }

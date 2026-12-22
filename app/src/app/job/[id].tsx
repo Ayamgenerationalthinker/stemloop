@@ -156,6 +156,8 @@ export default function JobScreen() {
   }
 
   const r = job.report;
+  const basic = r.tier === "basic";              // a free-plan song: vocals and the rest only
+  const unlock = () => router.push("/plans");
   const loopOn = isLoop && status.playing;
 
   return (
@@ -182,7 +184,7 @@ export default function JobScreen() {
               </View>
             </View>
             <View style={{ flexDirection: "row", gap: 10 }}>
-              <Pressable onPress={() => setExportOpen(true)} accessibilityRole="button" accessibilityLabel="Export"
+              <Pressable onPress={() => (basic ? unlock() : setExportOpen(true))} accessibilityRole="button" accessibilityLabel={basic ? "Export, part of Unlimited" : "Export"}
                 style={({ pressed }) => ({ flex: wide ? undefined : 1, height: 50, paddingHorizontal: 24, borderRadius: 16, backgroundColor: C.blue, opacity: pressed ? 0.85 : 1,
                   flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 })}>
                 <DownloadIcon color={C.onBlue} size={18} />
@@ -229,11 +231,11 @@ export default function JobScreen() {
 
           {/* mixer: every part together, each with its own volume */}
           <View style={{ marginTop: 26 }}>
-            <MixerView key={String(id)} wide={wide} busy={busy} exportOpen={exportOpen} setExportOpen={setExportOpen} zipUrl={u.all_zip}
+            <MixerView key={String(id)} wide={wide} busy={busy} basic={basic} onUnlock={unlock} exportOpen={exportOpen} setExportOpen={setExportOpen} zipUrl={u.all_zip}
               song={{ id: String(id), title, duration: r.duration_seconds, bpm: r.bpm, meter: r.meter || Number(r.time_signature?.split("/")[0]) || 4,
                 key: r.key, downbeats: r.downbeats || [], chords: (r.chords || []) as [number, number, string][], sections: r.sections || [] }}
               parts={[
-                ...STEM_ORDER.filter((k) => k !== "instrumental" && u[`stem_${k}_mp3`]).map((k) => ({
+                ...STEM_ORDER.filter((k) => (basic || k !== "instrumental") && u[`stem_${k}_mp3`]).map((k) => ({
                   // listen to the light stream; older songs only have the full-quality MP3
                   key: k, color: STEM[k].color, url: fileUrl(u[`stem_${k}_play`] || u[`stem_${k}_mp3`]), peaks: r.stem_peaks?.[k],
                   title: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Other instruments" : STEM[k].title,
@@ -246,7 +248,7 @@ export default function JobScreen() {
           </View>
 
           {/* the instrumental is a ready-made mix of everything but the vocals: download only */}
-          {u.stem_instrumental_mp3 ? (
+          {u.stem_instrumental_mp3 && !basic ? (
             <View style={{ marginTop: 10, borderRadius: 20, backgroundColor: "#F6F7FA", paddingVertical: 12, paddingHorizontal: 14,
               flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: C.bg, alignItems: "center", justifyContent: "center" }}>

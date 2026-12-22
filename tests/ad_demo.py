@@ -110,7 +110,11 @@ if __name__ == "__main__":
         def fn(src, out, prog):
             for pct, stage in ((8, "separating"), (22, "separating"), (38, "separating"), (46, "separating")):
                 prog(stage, pct); time.sleep(float(__import__("os").environ.get("AD_SLOW", "0")))
-            return process(src, out, stems=built.get(title, next(iter(built.values()))), progress=prog)
+            st = dict(built.get(title, next(iter(built.values()))))
+            if (store.get(jid) or {}).get("tier") == "basic":
+                st["_basic"] = True
+                return process(src, out, stems=st, quality="basic", progress=prog)
+            return process(src, out, stems=st, progress=prog)
         threading.Thread(target=run_job, args=(data, store, jid, fn), daemon=True).start()
 
     def spawn_render(kind, job_id, params):
