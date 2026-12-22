@@ -75,10 +75,15 @@ def test_add_song_from_link(tmp_path, mp3, monkeypatch):
         "https://example.com/private.mp3": (403, {}, b""),
     })
     store, spawned = {}, []
-    c = TestClient(create_app(tmp_path, store, spawn=spawned.append, accounts=Accounts({}), link_opener=web))
+    accts = Accounts({})
+    c = TestClient(create_app(tmp_path, store, spawn=spawned.append, accounts=accts, link_opener=web))
     tok = c.post("/api/auth/signup", json={"name": "Ama", "email": "ama@example.com", "password": "longpassword"}).json()["token"]
     H = {"authorization": f"Bearer {tok}"}
     assert c.post("/api/jobs/link", json={"url": "https://x.com/a.mp3"}).status_code == 401
+    import time as _t
+    u = accts.user_for(tok)
+    u["pass_until"] = _t.time() + 86400           # adding from a link is part of Unlimited
+    accts._save(u)
 
     r = c.post("/api/jobs/link", json={"url": "https://drive.google.com/file/d/SONG1/view?usp=sharing"}, headers=H)
     assert r.status_code == 200, r.text
