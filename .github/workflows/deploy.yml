@@ -35,3 +35,11 @@ jobs:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           STEMLOOP_GPU: ${{ vars.STEMLOOP_GPU }}
+          STEMLOOP_PIECES_MAX: ${{ vars.STEMLOOP_PIECES_MAX }}
+      - name: Save every account to the volume (safe to repeat)
+        run: modal run backend/modal_app.py::cleanup
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          STEMLOOP_GPU: ${{ vars.STEMLOOP_GPU }}
+          STEMLOOP_PIECES_MAX: ${{ vars.STEMLOOP_PIECES_MAX }}

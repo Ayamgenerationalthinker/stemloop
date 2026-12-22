@@ -103,7 +103,8 @@ def cleanup(data_dir, store, max_age_days=7, commit=_nop):
     removed = 0
     for d in root.glob("*") if root.exists() else []:
         job = store.get(d.name)
-        created = job.get("created", 0) if job else 0
+        # a folder with no record yet may be an upload arriving right now: go by its own age
+        created = job.get("created", 0) if job else d.stat().st_mtime
         if created < cutoff:
             shutil.rmtree(d, ignore_errors=True)
             if job:
@@ -142,14 +143,52 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         return user
 
     def ip_of(request):
-        return (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "x")
+        # the last address is the one our own proxy saw; earlier ones can be typed by anyone
+        # (skip our cloud's own internal hops, which use private addresses)
+        import ipaddress
+        fwd = [x.strip() for x in (request.headers.get("x-forwarded-for") or "").split(",") if x.strip()]
+        for x in reversed(fwd):
+            try:
+                if ipaddress.ip_address(x).is_global:
+                    return x
+            except ValueError:
+                continue
+        return request.client.host if request.client else "x"
     salt = os.environ.get("STEMLOOP_SALT", "stemloop")
     app = FastAPI(docs_url=None, redoc_url=None)
     from fastapi.middleware.cors import CORSMiddleware
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PATCH"], allow_headers=["*"])
+
+    CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+           "media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; "
+           "form-action 'self'; frame-ancestors 'none'")
+    MAX_UPLOAD = MAX_BYTES + 2 * 1024 * 1024
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        # refuse oversized uploads before reading them, so a huge file can't fill the disk
+        if request.method == "POST" and request.url.path == "/api/jobs":
+            n = request.headers.get("content-length")
+            if n is None:
+                return JSONResponse({"detail": "Upload the file again."}, status_code=411)
+            if not n.isdigit() or int(n) > MAX_UPLOAD:
+                return JSONResponse({"detail": "Files must be 50 MB or smaller."}, status_code=413)
+        resp = await call_next(request)
+        h = resp.headers
+        h.setdefault("x-content-type-options", "nosniff")
+        h.setdefault("referrer-policy", "strict-origin-when-cross-origin")
+        h.setdefault("strict-transport-security", "max-age=31536000; includeSubDomains")
+        h.setdefault("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        h.setdefault("x-frame-options", "DENY")
+        if h.get("content-type", "").startswith("text/html"):
+            h.setdefault("content-security-policy", CSP)
+        return resp
+
+    free_daily = float(os.environ.get("FREE_DAILY_MINUTES", 600))      # cost guard for the free plan, all users
+    max_running = int(os.environ.get("MAX_RUNNING_PER_USER", 3))
 
     def client_key(req: Request):
-        ip = (req.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (req.client.host if req.client else "x")
+        ip = ip_of(req)
         day = time.strftime("%Y-%m-%d", time.gmtime())
         return "limit:" + hashlib.sha256(f"{salt}{ip}".encode()).hexdigest()[:24] + ":" + day
 
@@ -181,11 +220,27 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(400, "The file is empty.")
 
-        return start_job(request, user, d, d / f"input{ext}", name, key, used)
+        # checking the file and saving the account can take a moment: keep other requests moving
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(start_job, request, user, d, d / f"input{ext}", name, key, used)
 
     def start_job(request, user, d, path, name, key, used):
         job_id = d.name
         minutes = _minutes(path)
+        if minutes is None:                           # not audio we can read: refuse before charging
+            shutil.rmtree(d, ignore_errors=True)
+            raise HTTPException(400, "That file isn't a song we can read. Use an MP3, WAV or M4A file.")
+        running = sum(1 for j in user.get("jobs", [])[:20]
+                      if (store.get(j) or {}).get("status") in ("queued", "processing")
+                      and time.time() - (store.get(j) or {}).get("updated", 0) < 20 * 60)
+        if running >= max_running:
+            shutil.rmtree(d, ignore_errors=True)
+            raise HTTPException(429, f"You have {running} songs being separated. Wait for one to finish.")
+        paid = accounts.has_paid(user)
+        budget_key = "freebudget:" + time.strftime("%Y-%m-%d", time.gmtime())
+        if not paid and store.get(budget_key, 0) >= free_daily:
+            shutil.rmtree(d, ignore_errors=True)
+            raise HTTPException(503, "Free separations are full for today. Try again tomorrow, or go Unlimited.")
         try:
             paid_with = accounts.charge_song(user, minutes)
         except AuthError as e:
@@ -193,6 +248,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(e.status, str(e))
         accounts.add_jobs(user, job_id)
         store[key] = used + 1
+        if not paid:
+            store[budget_key] = store.get(budget_key, 0) + minutes
         store[job_id] = {"status": "queued", "stage": "starting", "progress": 1,
                          "filename": name, "created": time.time(), "updated": time.time(),
                          "uid": user["id"], "paid_with": paid_with}
@@ -329,7 +386,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
 
     @app.post("/api/jobs/{job_id}/pitch")
     def pitch_start(job_id: str, body: dict, request: Request):
-        need_user(request)
+        user = need_user(request)
         done_job(job_id)
         try:
             n = R.check_semitones(body.get("semitones", 0))
@@ -337,7 +394,13 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Bad key change.")
         if n == 0:
             return {"status": "done", "urls": {}}
-        return public_task(task(f"{job_id}:pitch:{n:+d}", "pitch", job_id, {"semitones": n}))
+        key = f"{job_id}:pitch:{n:+d}"
+        if not store.get(key):  # fair use on new key changes
+            day = f"pitches:{user['id']}:{time.strftime('%Y-%m-%d', time.gmtime())}"
+            if store.get(day, 0) >= 80:
+                raise HTTPException(429, "You've made 80 key changes today. Try again tomorrow.")
+            store[day] = store.get(day, 0) + 1
+        return public_task(task(key, "pitch", job_id, {"semitones": n}))
 
     @app.get("/api/jobs/{job_id}/pitch/{n}")
     def pitch_status(job_id: str, n: int):
@@ -382,8 +445,12 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(e.status, str(e))
 
     @app.post("/api/auth/signup")
-    def signup(body: dict):
+    def signup(body: dict, request: Request):
+        lim = "signups:" + hashlib.sha256(f"{salt}{ip_of(request)}".encode()).hexdigest()[:24] + ":" + time.strftime("%Y-%m-%d", time.gmtime())
+        if store.get(lim, 0) >= int(os.environ.get("SIGNUPS_PER_NETWORK", 5)):
+            raise HTTPException(429, "Too many new accounts from this network today. Try again tomorrow.")
         tok, me = auth_call(lambda: accounts.signup(body.get("name"), body.get("email"), body.get("password")))
+        store[lim] = store.get(lim, 0) + 1
         return {"token": tok, "me": me}
 
     @app.post("/api/auth/login")
@@ -410,8 +477,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     @app.post("/api/me/password")
     def change_password(body: dict, request: Request):
         user = need_user(request)
-        auth_call(lambda: accounts.change_password(user, body.get("current"), body.get("new")))
-        return {"ok": True}
+        tok = auth_call(lambda: accounts.change_password(user, body.get("current"), body.get("new")))
+        return {"ok": True, "token": tok}
 
     @app.get("/api/my/jobs")
     def my_jobs(request: Request):
@@ -433,8 +500,13 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if not (paystack and paystack.enabled):
             raise HTTPException(503, "Payments aren't switched on yet.")
         base = str(body.get("return_url") or "").strip()
-        if not base.startswith(("https://", "http://localhost", "stemloop://", "exp://")):
-            base = str(request.base_url).rstrip("/") + "/paid"
+        from urllib.parse import urlparse
+        host = request.url.netloc
+        local = host.split(":")[0] in ("localhost", "127.0.0.1", "testserver")
+        u = urlparse(base)
+        same_site = u.netloc == host and (u.scheme == "https" or local)
+        if not (same_site or base.startswith(("stemloop://", "exp://"))):
+            base = f"{'http' if local else 'https'}://{host}/paid"   # never send people back to someone else's site
         return auth_call(lambda: accounts.start_payment(user, body.get("pack"), base, paystack))
 
     @app.get("/api/pay/confirm/{reference}")

@@ -24,7 +24,10 @@ class FakePaystack(Paystack):
         return f"https://checkout.paystack.test/{reference}"
 
     def verify(self, reference):
-        return self.results.get(reference, {"status": "abandoned"})
+        r = dict(self.results.get(reference, {"status": "abandoned"}))
+        r.setdefault("reference", reference)
+        r.setdefault("currency", "GHS")
+        return r
 
 
 def test_signup_login_rules():
@@ -114,12 +117,21 @@ def test_webhook_signature():
     assert not ps.signature_ok(body, {"paystack-signature": f"t={old},v1=k1:{sig2}"}, "whsec_abc")
 
 
+def real_song(tmp_path, minutes=5):
+    import subprocess
+    p = tmp_path / f"song{minutes}.mp3"
+    if not p.exists():
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=f=220:d={minutes * 60}", "-ac", "1", "-ar", "8000",
+                        "-b:a", "8k", str(p)], check=True)
+    return ("song.mp3", p.read_bytes(), "audio/mpeg")
+
+
 def test_api_flow(tmp_path):
     store, acc_store, ps = {}, {}, FakePaystack()
     spawned = []
     app = create_app(tmp_path, store, spawn=spawned.append, accounts=Accounts(acc_store), paystack=ps)
     c = TestClient(app)
-    song = ("song.mp3", b"ID3" + b"0" * 5000, "audio/mpeg")
+    song = real_song(tmp_path, 5)
     # uploads need an account
     assert c.post("/api/jobs", files={"file": song}).status_code == 401
     r = c.post("/api/auth/signup", json={"name": "Ama", "email": "ama@example.com", "password": "longpassword"})
@@ -127,9 +139,11 @@ def test_api_flow(tmp_path):
     H = {"authorization": f"Bearer {tok}"}
     me = c.get("/api/me", headers=H).json()
     assert me["me"]["welcome"] and me["payments"] and [p["id"] for p in me["packs"]] == ["month", "year"]
-    # unreadable length counts as 5 minutes: first song free, then 10 free minutes = 2 more
+    # 5-minute songs: first song free, then 10 free minutes = 2 more
     for _ in range(3):
         assert c.post("/api/jobs", files={"file": song}, headers=H).status_code == 200
+    for j in spawned:                                            # those finished
+        store[j] = {**store[j], "status": "done"}
     r = c.post("/api/jobs", files={"file": song}, headers=H)
     assert r.status_code == 402 and "free minutes" in r.json()["detail"]
     assert len(c.get("/api/my/jobs", headers=H).json()["jobs"]) == 3
@@ -179,7 +193,11 @@ def test_account_details_and_history(tmp_path):
     assert c.patch("/api/me", json={"name": " "}, headers=H).status_code == 400
     assert c.post("/api/me/password", json={"current": "wrong", "new": "newpassword1"}, headers=H).status_code == 403
     assert c.post("/api/me/password", json={"current": "longpassword", "new": "short"}, headers=H).status_code == 400
-    assert c.post("/api/me/password", json={"current": "longpassword", "new": "newpassword1"}, headers=H).status_code == 200
+    r = c.post("/api/me/password", json={"current": "longpassword", "new": "newpassword1"}, headers=H)
+    assert r.status_code == 200
+    assert c.get("/api/me", headers=H).status_code == 401          # the old session (and other devices) are signed out
+    H = {"authorization": f"Bearer {r.json()['token']}"}            # this device carries on
+    assert c.get("/api/me", headers=H).status_code == 200
     assert c.post("/api/auth/login", json={"email": "ama@example.com", "password": "newpassword1"}).status_code == 200
     assert c.post("/api/auth/login", json={"email": "ama@example.com", "password": "longpassword"}).status_code == 401
     # a payment shows in the history, once
@@ -188,6 +206,6 @@ def test_account_details_and_history(tmp_path):
     c.get(f"/api/pay/confirm/{start['reference']}", headers=H); c.get(f"/api/pay/confirm/{start['reference']}", headers=H)
     me = c.get("/api/me", headers=H).json()["me"]
     assert len(me["payments"]) == 1 and me["payments"][0]["amount_ghs"] == 49 and me["payments"][0]["plan"] == "Monthly"
-    song = ("song.mp3", b"ID3" + b"0" * 5000, "audio/mpeg")
+    song = real_song(tmp_path, 1)
     c.post("/api/jobs", files={"file": song}, headers=H)
     assert c.get("/api/me", headers=H).json()["me"]["songs_this_month"] == 1

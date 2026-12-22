@@ -65,6 +65,11 @@ export async function signOut() {
   await signOutLocal();
 }
 export const setMe = (me: Me) => set({ me });
+/** Changing the password signs out every other device; this one gets a new session. */
+export async function changePassword(current: string, next: string) {
+  const b = await call("/api/me/password", { method: "POST", body: JSON.stringify({ current, new: next }) });
+  if (b.token) { await AsyncStorage.setItem(KEY, b.token); set({ token: b.token }); }
+}
 
 const subscribe = (f: () => void) => { const g = () => f(); subs.add(g); return () => { subs.delete(g); }; };
 export function useAuth() {

@@ -61,6 +61,13 @@ app = modal.App("stemloop")
 volume = modal.Volume.from_name("stemloop-data", create_if_missing=True)
 jobs = modal.Dict.from_name("stemloop-jobs", create_if_missing=True)
 users = modal.Dict.from_name("stemloop-accounts", create_if_missing=True)
+PIECES_MAX = int(os.environ.get("STEMLOOP_PIECES_MAX") or 12)     # machines at once for one song (cost)
+
+
+def account_store():
+    """Accounts, payments and sessions: the Dict for speed, files on the volume so nothing expires."""
+    from backend.durable import DurableStore
+    return DurableStore(users, f"{DATA}/accounts", commit=volume.commit, reload=volume.reload)
 # Paystack keys come from GitHub secrets via the deploy workflow ("none" = payments off)
 secrets = [modal.Secret.from_name("stemloop-secrets")]
 
@@ -90,7 +97,7 @@ def process_job(job_id: str):
         return process(src, out_dir, stems=stems, quality=QUALITY, progress=progress)
 
     from backend.accounts import Accounts
-    refund = lambda job: Accounts(users).refund_song(job["uid"], job["paid_with"]) if job.get("uid") else None
+    refund = lambda job: Accounts(account_store()).refund_song(job["uid"], job["paid_with"]) if job.get("uid") else None
     return run_job(DATA, jobs, job_id, process_fn, commit=volume.commit, reload=volume.reload, on_fail=refund)
 
 
@@ -124,7 +131,7 @@ def parallel_separate(job_id, src, progress):
     return stems
 
 
-@app.function(image=gpu_image, cpu=8.0, memory=12288, timeout=30 * 60, volumes={DATA: volume}, max_containers=12)
+@app.function(image=gpu_image, cpu=8.0, memory=12288, timeout=30 * 60, volumes={DATA: volume}, max_containers=PIECES_MAX)
 def separate_chunk(job_id: str, src: str, i: int, a: int, b: int):
     """One piece of a song: the full separation, guitar and piano kept (decided later for the whole song)."""
     import numpy as np
@@ -157,7 +164,7 @@ def web():
     wh = os.environ.get("PAYSTACK_WEBHOOK_SECRET", "")
     return create_app(DATA, jobs, spawn=lambda job_id: process_job.spawn(job_id),
                       reload=volume.reload, commit=volume.commit, site_dir=SITE,
-                      accounts=Accounts(users), paystack=_paystack(), webhook_secret="" if wh == "none" else wh,
+                      accounts=Accounts(account_store()), paystack=_paystack(), webhook_secret="" if wh == "none" else wh,
                       spawn_render=lambda kind, job_id, params: render_task.spawn(kind, job_id, params))
 
 
@@ -166,3 +173,11 @@ def cleanup():
     from backend.webapp import cleanup as do_cleanup
     volume.reload()
     print("removed", do_cleanup(DATA, jobs, commit=volume.commit), "old jobs")
+    # make sure every account, payment and session is also on the volume (older ones were Dict-only)
+    from backend.durable import PERSIST
+    store, n = account_store(), 0
+    for k, v in users.items():
+        if isinstance(k, str) and k.startswith(PERSIST) and not store._path(k).is_file():
+            store._write(k, v)
+            n += 1
+    print("saved", n, "accounts records to the volume")

@@ -79,8 +79,8 @@ def test_bad_audio_reports_error(setup):
     tok = c.post("/api/auth/signup", json={"name": "T", "email": "u@example.com", "password": "longpassword"}).json()["token"]
     c.headers.update({"authorization": f"Bearer {tok}"})
     r = c.post("/api/jobs", files={"file": ("junk.mp3", b"not audio at all", "audio/mpeg")})
-    j = c.get(f"/api/jobs/{r.json()['jobId']}").json()
-    assert j["status"] == "error" and j["error"]
+    assert r.status_code == 400 and "can read" in r.json()["detail"]      # refused before anyone pays
+    assert c.get("/api/me").json()["me"]["welcome"]
 
 
 def test_daily_limit_and_cleanup(setup):

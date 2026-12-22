@@ -3,7 +3,7 @@
 Storage is any dict-like object (a modal.Dict in the cloud, a dict in tests):
     user:<email>      -> account (password stored only as a salted scrypt hash)
     uid:<id>          -> email
-    tok:<token>       -> {"uid", "exp"}            sign-in sessions (30 days)
+    tok:<sha256(token)> -> {"uid", "exp", "iat"}    sign-in sessions (30 days); only a hash is kept
     pay:<reference>   -> {"uid", "pack", "status"}  each payment is credited once
     fail:<key>        -> {"n", "t"}                 sign-in attempt limiter
 """
@@ -82,9 +82,30 @@ def public(user):
             "payments": list(reversed(user.get("payments", [])))[:20]}
 
 
+def _tok_key(token):
+    return "tok:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+# throwaway inboxes used to farm free minutes
+DISPOSABLE = {"mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org", "yopmail.com",
+              "trashmail.com", "sharklasers.com", "getnada.com", "dispostable.com", "maildrop.cc", "throwawaymail.com",
+              "fakeinbox.com", "mailnesia.com", "tempmailo.com", "emailondeck.com", "mohmal.com", "minuteinbox.com"}
+
+
 class Accounts:
     def __init__(self, store):
         self.s = store
+
+    # a short lock per account, so two requests at once can't both spend the same free song
+    def _lock(self, name):
+        claim = getattr(self.s, "claim", None)
+        if not claim:
+            return lambda: None
+        for _ in range(40):
+            if claim(f"lock:{name}"):
+                return lambda: self.s.release(f"lock:{name}")
+            time.sleep(0.05)
+        raise AuthError("We're busy with your last request. Try again in a moment.", 409)
 
     # ------------------------------------------------------------- sign up / in
     def signup(self, name, email, password):
@@ -93,8 +114,12 @@ class Accounts:
             raise AuthError("Enter your name.")
         if not EMAIL_RE.match(email) or len(email) > 200:
             raise AuthError("Enter a valid email address.")
+        if email.rsplit("@", 1)[1] in DISPOSABLE:
+            raise AuthError("Use your own email address, not a temporary one.")
         if len(password or "") < 8:
             raise AuthError("Use a password of at least 8 characters.")
+        if len(password) > 200:
+            raise AuthError("Use a password of 200 characters or fewer.")
         if self.s.get(f"user:{email}"):
             raise AuthError("An account with this email already exists. Sign in instead.", 409)
         salt = secrets.token_hex(16)
@@ -109,12 +134,16 @@ class Accounts:
         email = (email or "").strip().lower()
         key = f"fail:{hashlib.sha256((email + client).encode()).hexdigest()[:24]}"
         f = self.s.get(key) or {"n": 0, "t": 0}
-        if f["n"] >= 8 and time.time() - f["t"] < 15 * 60:
+        # also per account from anywhere, so guessing from many networks doesn't help
+        gkey = f"fail:{hashlib.sha256(email.encode()).hexdigest()[:24]}"
+        g = self.s.get(gkey) or {"n": 0, "t": 0}
+        if (f["n"] >= 8 and time.time() - f["t"] < 15 * 60) or (g["n"] >= 30 and time.time() - g["t"] < 60 * 60):
             raise AuthError("Too many attempts. Wait 15 minutes and try again.", 429)
         user = self.s.get(f"user:{email}")
-        ok = bool(user) and hmac.compare_digest(_hash(password or "", user["salt"]), user["pw"])
+        ok = bool(user) and len(password or "") <= 200 and hmac.compare_digest(_hash(password or "", user["salt"]), user["pw"])
         if not ok:
             self.s[key] = {"n": (f["n"] + 1) if time.time() - f["t"] < 15 * 60 else 1, "t": time.time()}
+            self.s[gkey] = {"n": (g["n"] + 1) if time.time() - g["t"] < 60 * 60 else 1, "t": time.time()}
             raise AuthError("Wrong email or password.", 401)
         try:
             del self.s[key]
@@ -124,24 +153,30 @@ class Accounts:
 
     def _session(self, user):
         tok = secrets.token_urlsafe(32)
-        self.s[f"tok:{tok}"] = {"uid": user["id"], "exp": time.time() + SESSION_DAYS * 86400}
+        self.s[_tok_key(tok)] = {"uid": user["id"], "exp": time.time() + SESSION_DAYS * 86400, "iat": time.time()}
         return tok
 
     def logout(self, token):
-        try:
-            del self.s[f"tok:{token}"]
-        except Exception:
-            pass
+        for k in (_tok_key(token or ""), f"tok:{token}"):
+            try:
+                del self.s[k]
+            except Exception:
+                pass
 
     def user_for(self, token):
         """The signed-in account for a session token, or None."""
         if not token:
             return None
-        t = self.s.get(f"tok:{token}")
+        if len(token) > 200:
+            return None
+        t = self.s.get(_tok_key(token)) or self.s.get(f"tok:{token}")   # older sessions kept the raw token
         if not t or t["exp"] < time.time():
             return None
         email = self.s.get(f"uid:{t['uid']}")
-        return self.s.get(f"user:{email}") if email else None
+        user = self.s.get(f"user:{email}") if email else None
+        if user and t.get("iat", 0) < user.get("pw_at", 0):            # signed out by a password change
+            return None
+        return user
 
     def _save(self, user):
         self.s[f"user:{user['email']}"] = user
@@ -153,7 +188,13 @@ class Accounts:
     def charge_song(self, user, minutes=None):
         """Pay for one song. Order: a paid plan, the first free song, free minutes this month,
         then any older paid songs. Returns what was used (to give it back if the song fails)."""
-        user = self._fresh(user)
+        unlock = self._lock(user["id"])
+        try:
+            return self._charge(self._fresh(user), minutes)
+        finally:
+            unlock()
+
+    def _charge(self, user, minutes):
         mins = float(minutes) if minutes else UNKNOWN_MINUTES
         if mins > MAX_MINUTES:
             raise AuthError(f"Songs can be up to {MAX_MINUTES:g} minutes long.", 413)
@@ -192,6 +233,13 @@ class Accounts:
 
     def refund_song(self, uid, used):
         """Give the song back when processing fails."""
+        unlock = self._lock(uid)
+        try:
+            self._refund(uid, used)
+        finally:
+            unlock()
+
+    def _refund(self, uid, used):
         email = self.s.get(f"uid:{uid}")
         user = self.s.get(f"user:{email}") if email else None
         if not user:
@@ -221,15 +269,22 @@ class Accounts:
             raise AuthError("Your current password isn't right.", 403)
         if len(new or "") < 8:
             raise AuthError("Use a new password of at least 8 characters.")
+        if len(new) > 200:
+            raise AuthError("Use a password of 200 characters or fewer.")
         user["salt"] = secrets.token_hex(16)
         user["pw"] = _hash(new, user["salt"])
+        user["pw_at"] = time.time()            # every other device is signed out
         self._save(user)
-        return user
+        return self._session(user)             # this device stays signed in
 
     def add_jobs(self, user, job_id):
-        user = self._fresh(user)
-        user["jobs"] = ([job_id] + user.get("jobs", []))[:200]
-        self._save(user)
+        unlock = self._lock(user["id"])
+        try:
+            user = self._fresh(user)
+            user["jobs"] = ([job_id] + user.get("jobs", []))[:200]
+            self._save(user)
+        finally:
+            unlock()
 
     # ------------------------------------------------------------- payments
     def start_payment(self, user, pack_id, callback_url, paystack):
@@ -244,7 +299,17 @@ class Accounts:
         return {"reference": ref, "authorization_url": url}
 
     def confirm_payment(self, reference, paystack):
-        """Ask Paystack whether this payment succeeded; add the songs exactly once."""
+        """Ask Paystack whether this payment succeeded; add the plan exactly once, even when the
+        webhook and the person's own check arrive at the same moment."""
+        if not re.match(r"^sl_[0-9a-f]{20}$", reference or ""):
+            raise AuthError("Unknown payment.", 404)
+        unlock = self._lock(f"pay:{reference}")
+        try:
+            return self._confirm(reference, paystack)
+        finally:
+            unlock()
+
+    def _confirm(self, reference, paystack):
         rec = self.s.get(f"pay:{reference}")
         if not rec:
             raise AuthError("Unknown payment.", 404)
@@ -252,29 +317,37 @@ class Accounts:
             return rec
         data = paystack.verify(reference)
         want = int(round(rec["pack"]["price_ghs"] * 100))
-        if data.get("status") == "success" and int(data.get("amount", 0)) >= want and data.get("currency", "GHS") == "GHS":
+        ok = (data.get("status") == "success" and int(data.get("amount", 0)) >= want and data.get("currency") == "GHS"
+              and data.get("reference") == reference)
+        if ok:
             # mark paid first, so a repeated call can never add the songs twice
             rec = {**rec, "status": "paid", "paid_at": time.time()}
             self.s[f"pay:{reference}"] = rec
             email = self.s.get(f"uid:{rec['uid']}")
-            user = self.s.get(f"user:{email}")
-            pack = rec["pack"]
-            if pack.get("kind") == "pass":
-                now = time.time()
-                if not pass_active(user, now):  # a new plan starts now
-                    user["pass_until"] = now
-                user["pass_until"] = user["pass_until"] + int(pack.get("days", 30)) * 86400
-                user["pass_plan"] = pack.get("name") or pack["id"]
-                user.setdefault("payments", []).append({"ref": reference, "plan": user["pass_plan"],
-                    "amount_ghs": pack["price_ghs"], "paid_at": time.time(), "until": user["pass_until"]})
-                user["payments"] = user["payments"][-50:]
-            else:
-                user["credits"] = user.get("credits", 0) + int(pack["songs"])
-            self._save(user)
+            unlock = self._lock(rec["uid"])
+            try:
+                self._credit(self.s.get(f"user:{email}"), rec, reference)
+            finally:
+                unlock()
         elif data.get("status") in ("failed", "abandoned", "reversed"):
             rec = {**rec, "status": data["status"]}
             self.s[f"pay:{reference}"] = rec
         return rec
+
+    def _credit(self, user, rec, reference):
+        pack = rec["pack"]
+        if pack.get("kind") == "pass":
+            now = time.time()
+            if not pass_active(user, now):  # a new plan starts now
+                user["pass_until"] = now
+            user["pass_until"] = user["pass_until"] + int(pack.get("days", 30)) * 86400
+            user["pass_plan"] = pack.get("name") or pack["id"]
+            user.setdefault("payments", []).append({"ref": reference, "plan": user["pass_plan"],
+                "amount_ghs": pack["price_ghs"], "paid_at": time.time(), "until": user["pass_until"]})
+            user["payments"] = user["payments"][-50:]
+        else:
+            user["credits"] = user.get("credits", 0) + int(pack["songs"])
+        self._save(user)
 
 
 class Paystack:

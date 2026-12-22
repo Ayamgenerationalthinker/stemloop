@@ -27,7 +27,7 @@ class FakePaystack(Paystack):
     def verify(self, reference):
         for ref, amount in self.paid:
             if ref == reference:
-                return {"status": "success", "amount": amount, "currency": "GHS"}
+                return {"status": "success", "amount": amount, "currency": "GHS", "reference": reference}
         return {"status": "abandoned"}
 
 

@@ -4,7 +4,7 @@ import { router, Redirect } from "expo-router";
 import TopBar from "@/components/TopBar";
 import Field from "@/components/Field";
 import { BackIcon } from "@/components/Icon";
-import { api, fmtMin, passActive, passEnds, setMe, signOut, useAuth } from "@/auth";
+import { api, changePassword, fmtMin, passActive, passEnds, setMe, signOut, useAuth } from "@/auth";
 import { C, F, WIDE } from "@/theme";
 
 const day = (t?: number) => (t ? new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
@@ -169,8 +169,8 @@ function PasswordForm() {
   const save = async () => {
     setBusy(true); setMsg(null);
     try {
-      await api("/api/me/password", { method: "POST", body: JSON.stringify({ current: cur, new: nw }) });
-      setCur(""); setNw(""); setMsg({ ok: true, text: "Password changed." });
+      await changePassword(cur, nw);
+      setCur(""); setNw(""); setMsg({ ok: true, text: "Password changed. Other devices are signed out." });
     } catch (e: any) { setMsg({ ok: false, text: e.message }); }
     finally { setBusy(false); }
   };
