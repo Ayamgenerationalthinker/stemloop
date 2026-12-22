@@ -36,6 +36,28 @@ def _templates():
     return np.array(T), names
 
 
+def key_prior(key, names):
+    """A small push toward the chords that belong to the song's key, so a stray note in a busy
+    mix doesn't turn into an odd chord. Common borrowed chords (II, bVII, III major) get half."""
+    pr = np.zeros(len(names))
+    if not key:
+        return pr
+    tonic, _, mode = key.partition(" ")
+    t = (SHARPS.index(tonic) if tonic in SHARPS else FLATS.index(tonic)) if (tonic in SHARPS or tonic in FLATS) else None
+    if t is None:
+        return pr
+    if mode == "minor":
+        home = {(0, "m"), (2, "m"), (3, ""), (5, "m"), (7, "m"), (7, ""), (8, ""), (10, "")}
+        borrowed = {(5, ""), (0, "")}
+    else:
+        home = {(0, ""), (2, "m"), (4, "m"), (5, ""), (7, ""), (9, "m")}
+        borrowed = {(2, ""), (10, ""), (4, ""), (5, "m"), (9, "")}
+    for i, (r, q) in enumerate(names):
+        iv = ((r - t) % 12, q)
+        pr[i] = 0.05 if iv in home else 0.025 if iv in borrowed else 0.0
+    return pr
+
+
 def detect_chords(harmonic, sr, beats, bass=None, key=None, duration=None):
     """harmonic, bass: mono arrays. beats: beat times in seconds. Returns [[start, end, name], ...]."""
     import librosa
@@ -72,6 +94,7 @@ def detect_chords(harmonic, sr, beats, bass=None, key=None, duration=None):
     if B is not None:
         roots = np.array([r for r, _ in names])
         S = S + 0.18 * B[:m][roots, :]
+    S = S + key_prior(key, names)[:, None]
     quiet = E < 0.12 * np.median(E[E > 0]) if np.any(E > 0) else np.ones(m, bool)
     N = np.where(quiet, 1.2, 0.35)                          # "no chord" wins only on quiet beats
     S = np.vstack([S, N[None, :]])

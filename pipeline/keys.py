@@ -6,6 +6,9 @@ chroma weighted by how loud each moment is. Bass is included because it marks th
 import numpy as np
 
 NOTES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+# the way each key is normally written (Db major, not C# major; C# minor, not Db minor)
+MAJOR_NAMES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+MINOR_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"]
 MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
 MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 
@@ -29,6 +32,7 @@ def detect_key(harmonic, sr, bass=None):
             scores.append((float(np.corrcoef(prof, np.roll(tmpl, t))[0, 1]), t, mode))
     scores.sort(reverse=True)
     best, second = scores[0], scores[1]
-    name = NOTES[best[1]] + (" minor" if best[2] == "minor" else " major")
-    return {"key": name, "tonic": NOTES[best[1]], "mode": best[2],
+    tonic = (MINOR_NAMES if best[2] == "minor" else MAJOR_NAMES)[best[1]]
+    name = tonic + (" minor" if best[2] == "minor" else " major")
+    return {"key": name, "tonic": tonic, "mode": best[2],
             "confidence": round(max(0.0, min(1.0, (best[0] - second[0]) * 5 + best[0] * 0.5)), 2)}
