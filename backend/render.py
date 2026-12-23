@@ -3,13 +3,16 @@
 Key changes use Rubber Band's R3 ("finer") engine through its command-line tool: it keeps voices
 natural (formants preserved, so no chipmunk or DJ-style voice) and keeps every part in time to
 within about a millisecond. Drums have no key, so they are never pitch-shifted: their attack
-stays sharp.
+stays sharp. For speed, every part is cut into ~20 s pieces at quiet moments and all pieces run at
+once (one per processor), then join back with loudness-matched crossfades; tests check all 12
+keys for the right note, a natural voice and timing across the joins.
 
 render_pitch:  every pitched part moved up or down by N semitones, saved once per key under
                out/pitch/<n>/ (a 24-bit FLAC for exports, a light AAC for listening).
 render_voices: the vocals split into lead and backing vocals (a karaoke model, best on a GPU).
 render_export: the person's own mix (volumes, key, speed) as one MP3 to download.
 """
+import os
 import hashlib
 import json
 import shutil
@@ -17,6 +20,8 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import numpy as np
 
 PARTS = ("vocals", "lead", "backing", "drums", "bass", "guitar", "piano", "other")   # what the mixer can play
 VOICES = ("vocals", "lead", "backing")                # formants kept: the singer still sounds like the singer
@@ -69,32 +74,128 @@ def _play(src, dest):
                     "-movflags", "+faststart", str(dest)], check=True, timeout=600)
 
 
+SEG_SEC = 20          # key changes run in pieces this long, all at once, then join seamlessly
+PAD_SEC = 1.0         # each piece is shifted with this much song either side, so its edges sound settled
+FADE = 4096           # samples (93 ms) of smooth crossfade where two pieces meet
+
+
+def _pieces(x, sr):
+    """Cut points near every SEG_SEC, each moved to the quietest moment within 3 s (a breath, a
+    rest), where a join is least likely to be heard."""
+    n = x.shape[1]
+    seg, look, hop = int(SEG_SEC * sr), int(3 * sr), 1024
+    if n <= seg + seg // 4:
+        return [(0, n)]
+    m = (x ** 2).mean(0)
+    cuts = [0]
+    for c in range(seg, n - seg // 4, seg):
+        lo, hi = max(cuts[-1] + seg // 2, c - look), min(n - FADE, c + look)
+        if hi - lo < hop:
+            continue
+        frames = m[lo:hi][: (hi - lo) // hop * hop].reshape(-1, hop).mean(1)
+        cuts.append(lo + int(np.argmin(frames)) * hop + hop // 2)
+    cuts.append(n)
+    return list(zip(cuts[:-1], cuts[1:]))
+
+
+def _rubberband(x, sr, semitones, voice):
+    """Shift one piece (channels, samples) with Rubber Band R3; same length out as in."""
+    import soundfile as sf
+    with tempfile.TemporaryDirectory() as tmp:
+        i, o = Path(tmp) / "i.wav", Path(tmp) / "o.wav"
+        sf.write(str(i), x.T, sr, subtype="FLOAT")
+        cmd = ["rubberband", "-q", "-3", "-p", str(semitones)] + (["-F"] if voice else [])
+        subprocess.run(cmd + [str(i), str(o)], check=True, timeout=600, capture_output=True)
+        y, _ = sf.read(str(o), dtype="float32", always_2d=True)
+    y = y.T[:, : x.shape[1]]
+    if y.shape[1] < x.shape[1]:
+        y = np.pad(y, ((0, 0), (0, x.shape[1] - y.shape[1])))
+    return y
+
+
+def shift_parts(parts, semitones, sr=44100, workers=None):
+    """Change the key of several parts at once. parts: {name: ((channels, samples), voice)}.
+    Every part is cut into SEG_SEC pieces and all pieces of all parts run in parallel (one
+    Rubber Band per processor), then each part is joined back with short crossfades. On a
+    16-processor machine a 6-minute song with 7 parts takes a few seconds instead of a minute."""
+    jobs = []
+    for name, (x, voice) in parts.items():
+        n = x.shape[1]
+        for a, b in _pieces(x, sr):
+            pad = int(PAD_SEC * sr)
+            jobs.append((name, a, b, max(0, a - pad), min(n, b + pad), voice))
+
+    def run(job):
+        name, a, b, a0, b0, voice = job
+        return _rubberband(parts[name][0][:, a0:b0], sr, semitones, voice)
+
+    workers = workers or int(os.environ.get("STEMLOOP_RENDER_CPUS") or 0) or os.cpu_count() or 2
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        done = list(pool.map(run, jobs))
+    out = {}
+    for name, (x, _) in parts.items():
+        pieces = [(j, y) for j, y in zip(jobs, done) if j[0] == name]
+        y = np.zeros_like(x)
+        half = FADE // 2
+        for i, ((_, a, b, a0, _, _), z) in enumerate(pieces):
+            y[:, a:b] = z[:, a - a0: b - a0]
+            if i == 0:
+                continue
+            # join with the previous piece over [a - half, a + half]
+            (_, pa, pb, pa0, _, _), pz = pieces[i - 1]
+            k0, k1 = a - half, a + half
+            prev, cur = pz[:, k0 - pa0: k1 - pa0], z[:, k0 - a0: k1 - a0]
+            den = np.sqrt((prev ** 2).sum() * (cur ** 2).sum())
+            r = float(np.clip((prev * cur).sum() / den, 0, 1)) if den > 0 else 1.0
+            t = np.linspace(0, 1, k1 - k0, dtype=np.float32)
+            fin, fout = np.sin(t * np.pi / 2) ** 2, np.cos(t * np.pi / 2) ** 2
+            # steady loudness whether the two versions line up (r=1) or have drifted apart (r=0)
+            norm = np.sqrt(fin ** 2 + fout ** 2 + 2 * r * fin * fout)
+            y[:, k0:k1] = (prev * fout + cur * fin) / norm
+        out[name] = y
+    return out
+
+
 def render_pitch(out_dir, files, n):
     """files: the report's {key: relative path}. Returns {"stem_<part>_play": relative path}.
     Drums are left out on purpose: the app keeps playing their original file."""
+    import soundfile as sf
     n = check_semitones(n)
     out_dir = Path(out_dir)
     dest = pitch_dir(out_dir, n)
     dest.mkdir(parents=True, exist_ok=True)
-
-    def one(part):
+    todo, sr = {}, 44100
+    split = bool(_source(out_dir, files, "lead") and _source(out_dir, files, "backing"))
+    for part in PARTS:
         src = _source(out_dir, files, part)
-        if part in UNPITCHED or not src:
-            return None
-        flac, play = dest / f"{part}.flac", dest / f"{part}.m4a"
-        if not flac.is_file():
+        if part in UNPITCHED or not src or (dest / f"{part}.flac").is_file():
+            continue
+        if part == "vocals" and split:      # the app plays lead + backing instead: don't shift twice
+            continue
+        x, sr = sf.read(str(src), dtype="float32", always_2d=True)
+        todo[part] = (x.T, part in VOICES)
+    if todo and n:
+        shifted = shift_parts(todo, n, sr)
+
+        def save(part):
             tmp = dest / f"{part}.part.flac"
-            stretch(src, tmp, semitones=n, voice=part in VOICES)
-            tmp.replace(flac)
-        if not play.is_file():
+            sf.write(str(tmp), np.clip(shifted[part], -1, 1).T, sr, subtype="PCM_24", format="FLAC")
+            tmp.replace(dest / f"{part}.flac")
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(save, list(shifted)))
+
+    def play(part):
+        flac, m4a = dest / f"{part}.flac", dest / f"{part}.m4a"
+        if not flac.is_file():
+            return None
+        if not m4a.is_file():
             tmp = dest / f"{part}.part.m4a"
             _play(flac, tmp)
-            tmp.replace(play)
-        return f"stem_{part}_play", str(play.relative_to(out_dir))
+            tmp.replace(m4a)
+        return f"stem_{part}_play", str(m4a.relative_to(out_dir))
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        done = [r for r in pool.map(one, PARTS) if r]
-    return dict(done)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return dict(r for r in pool.map(play, PARTS) if r)
 
 
 def render_voices(out_dir, files, separate=None):
@@ -111,7 +212,11 @@ def render_voices(out_dir, files, separate=None):
             wav = Path(tmp) / "vocals.wav"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-c:a", "pcm_s24le", str(wav)], check=True)
             lw, bw = (separate or _karaoke)(wav, Path(tmp))
+            import soundfile as sf
+            from pipeline.cleanup import gate
             for w, f in ((lw, lead), (bw, backing)):
+                y, sr = sf.read(str(w), dtype="float32", always_2d=True)
+                sf.write(str(w), gate(y.T, sr=sr).T, sr, subtype="FLOAT")   # silent while that voice rests
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(w), "-c:a", "flac", "-sample_fmt", "s32", str(f)], check=True)
     made = {"stem_lead": "stems/lead.flac", "stem_backing": "stems/backing.flac"}
     for part, f in (("lead", lead), ("backing", backing)):
@@ -127,22 +232,16 @@ def render_voices(out_dir, files, separate=None):
 
 def _karaoke(wav, folder):
     """Lead vocals = the karaoke model's "vocals"; backing = everything else in the vocals, so the
-    two always add back up to the original vocals."""
-    import numpy as np
+    two always add back up to the original vocals (at the right level: see uvr_separate)."""
     import soundfile as sf
-    from audio_separator.separator import Separator
-    sep = Separator(output_dir=str(folder), model_file_dir="/models", output_format="WAV")
-    sep.load_model(KARAOKE_MODEL)
-    outs = [Path(folder) / Path(o).name for o in sep.separate(str(wav))]
-    lead_file = next(o for o in outs if "(Vocals)" in o.name)
-    v, sr = sf.read(str(wav), dtype="float32")
-    lead, _ = sf.read(str(lead_file), dtype="float32")
-    n = min(len(v), len(lead))
-    lead = lead[:n]
-    backing = v[:n] - lead
+    from pipeline.separate import uvr_separate
+    v, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    out = uvr_separate(v.T, sr, KARAOKE_MODEL, "karaoke", model_dir=os.environ.get("STEMLOOP_MODEL_DIR", "/models"))
+    lead = next(y for n, y in out.items() if "(vocals)" in n).T
+    backing = v - lead
     lw, bw = Path(folder) / "lead.wav", Path(folder) / "backing.wav"
-    sf.write(str(lw), lead, sr, subtype="PCM_24")
-    sf.write(str(bw), backing, sr, subtype="PCM_24")
+    sf.write(str(lw), lead, sr, subtype="FLOAT")
+    sf.write(str(bw), backing, sr, subtype="FLOAT")
     return lw, bw
 
 
@@ -176,6 +275,8 @@ def render_export(out_dir, files, gains, semitones, speed, title="mix"):
     target.parent.mkdir(parents=True, exist_ok=True)
     work = target.parent / f"{eid}.work"
     work.mkdir(exist_ok=True)
+    if n and abs(speed - 1) < 1e-6:
+        render_pitch(out_dir, files, n)          # the fast way (all pieces at once); reused below
 
     def prepare(item):
         part, g = item
@@ -198,7 +299,7 @@ def render_export(out_dir, files, gains, semitones, speed, title="mix"):
         return part, g, dest
 
     try:
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             ready = [r for r in pool.map(prepare, gains.items()) if r]
         if not ready:
             raise ValueError("Nothing to export.")

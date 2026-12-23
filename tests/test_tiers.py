@@ -37,6 +37,7 @@ def test_first_song_full_then_free_songs_basic(tmp_path, song):
         r = c.post(f"/api/jobs/{second}/{path}", json=body, headers=H)
         assert r.status_code == 402 and "Unlimited" in r.json()["detail"], path
     assert c.get(f"/files/{second}/all.zip").status_code == 402
+    assert c.post(f"/api/jobs/{second}/warm", headers=H).json()["status"] == "skipped"   # no free key work
     # adding from a link is Unlimited too
     r = c.post("/api/jobs/link", json={"url": "https://example.com/a.mp3"}, headers=H)
     assert r.status_code == 402

@@ -19,6 +19,7 @@ QUALITY = "high" if GPU else "fast"
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "/data"
+RENDER_CPUS = int(os.environ.get("STEMLOOP_RENDER_CPUS") or 32)  # processors for a key change
 SITE = "/site"
 MODEL_DIR = "/models"
 
@@ -55,9 +56,19 @@ gpu_image = (
 web_image = (
     modal.Image.debian_slim(python_version="3.13")
     .apt_install("ffmpeg")  # ffprobe: song length at upload
-    .pip_install("fastapi[standard]")
+    .pip_install("fastapi[standard]", "numpy")
     .add_local_dir(str(ROOT / "app" / "dist"), SITE)
     .add_local_python_source("backend")
+)
+
+# Key changes and mix downloads: no AI models, so the machine starts in seconds
+render_image = (
+    modal.Image.debian_slim(python_version="3.13")
+    .apt_install("ffmpeg", "rubberband-cli")
+    .run_commands("rubberband --version")
+    .pip_install("numpy", "soundfile", "fastapi[standard]")
+    .env({"STEMLOOP_RENDER_CPUS": str(RENDER_CPUS)})
+    .add_local_python_source("pipeline", "backend")
 )
 
 app = modal.App("stemloop")
@@ -180,9 +191,11 @@ def separate_whole(job_id: str, src: str, quality: str):
     return separate_chunk.local(job_id, src, 0, 0, None, quality)
 
 
-@app.function(image=gpu_image, cpu=6, memory=6144, volumes={DATA: volume}, timeout=20 * 60)
+@app.function(image=render_image, cpu=float(RENDER_CPUS), memory=8192, volumes={DATA: volume}, timeout=20 * 60)
 def render_task(kind: str, job_id: str, params: dict):
-    """Key changes and mix downloads: ffmpeg + Rubber Band on CPU, no GPU needed."""
+    """Key changes and mix downloads: ffmpeg + Rubber Band on CPU, no GPU needed. Every piece of
+    every part runs at once, one per processor: Modal bills processor-seconds, so 32 processors
+    for 7 seconds cost the same as 6 for 40 seconds, and the person waits far less."""
     from backend.webapp import run_render
     return run_render(DATA, jobs, kind, job_id, params, commit=volume.commit, reload=volume.reload)
 

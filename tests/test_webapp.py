@@ -171,6 +171,14 @@ def test_key_change_and_mix_download(tmp_path):
     assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()["status"] == "done" and len(calls) == n
     assert c.get(f"/api/jobs/{jid}/pitch/2").json()["status"] == "done"
     assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 9}).status_code == 400
+    # opening a song warms one key up and one down, quietly
+    assert c.post(f"/api/jobs/{jid}/warm").json()["status"] == "done"
+    assert c.get(f"/api/jobs/{jid}/pitch/-1").json()["status"] == "done"
+    # the keys next to it were made ready on the same machine: stepping again is instant
+    for m in (1, 3):
+        assert c.get(f"/api/jobs/{jid}/pitch/{m}").json()["status"] == "done"
+        n = len(calls)
+        assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": m}).json()["status"] == "done" and len(calls) == n
 
     # a mix: drums and bass only, down 1, 80% speed, with the click
     body = {"gains": {"drums": 0.9, "bass": 0.7, "click": 0.5, "vocals": 0}, "semitones": -1, "speed": 0.8}

@@ -40,35 +40,56 @@ def _run_demucs(name, audio, sr, device, shifts):
     return {src: out[i].cpu().numpy().astype(np.float32) for i, src in enumerate(model.sources)}
 
 
-def _vocals_split(audio, sr):
-    """BS-RoFormer vocal / instrumental split. Returns (vocals, instrumental) or None."""
-    try:
-        from audio_separator.separator import Separator
-    except Exception:
-        return None
+
+UVR_PEAK = 0.5   # level we hand the separator, so it never rescales anything itself
+
+
+def uvr_separate(audio, sr, model_file, key=None, model_dir=None):
+    """Run an audio-separator model and return {output name (lower case): (channels, samples)}
+    at exactly the level of `audio`. Left alone, audio-separator turns loud songs down (to a 0.9
+    peak), turns each output down again on its own, and saves 16-bit: the parts then don't add
+    back up to the song (a lead/backing split left part of the lead in the backing) and lose detail.
+    Here the input goes in at a safe level as 32-bit float and every output is brought back up."""
+    from audio_separator.separator import Separator
+    key = key or model_file
+    peak = float(np.abs(audio).max()) or 1.0
+    scale = UVR_PEAK / peak
     with tempfile.TemporaryDirectory() as tmp:
-        src = os.path.join(tmp, "mix.wav")
-        sf.write(src, audio.T, sr, subtype="FLOAT")
-        if "roformer" not in _MODELS:
-            sep = Separator(output_dir=tmp, output_format="WAV", model_file_dir=MODEL_DIR)
-            sep.load_model(model_filename=VOCAL_MODEL)
-            _MODELS["roformer"] = sep
-        sep = _MODELS["roformer"]
+        src = os.path.join(tmp, "in.wav")
+        sf.write(src, (audio * scale).T, sr, subtype="FLOAT")
+        if key not in _MODELS:
+            sep = Separator(output_dir=tmp, output_format="WAV", model_file_dir=model_dir or MODEL_DIR,
+                            normalization_threshold=1.0, use_soundfile=True)
+            sep.load_model(model_filename=model_file)
+            _MODELS[key] = sep
+        sep = _MODELS[key]
         sep.output_dir = tmp
         if getattr(sep, "model_instance", None) is not None:
             sep.model_instance.output_dir = tmp
-        paths = [p if os.path.isabs(p) else os.path.join(tmp, p) for p in sep.separate(src)]
         out = {}
-        for p in paths:
+        for p in sep.separate(src):
+            p = p if os.path.isabs(p) else os.path.join(tmp, p)
             y, file_sr = sf.read(p, dtype="float32", always_2d=True)
-            assert file_sr == sr
-            key = "vocals" if "(vocals)" in os.path.basename(p).lower() else "instrumental"
-            out[key] = y.T[:, : audio.shape[1]]
-    if "vocals" not in out:
+            assert file_sr == sr, "separator changed the sample rate"
+            y = y.T[:, : audio.shape[1]]
+            if y.shape[1] < audio.shape[1]:
+                y = np.pad(y, ((0, 0), (0, audio.shape[1] - y.shape[1])))
+            name = os.path.basename(p).lower()
+            out[name] = (y / scale).astype(np.float32)
+    return out
+
+
+def _vocals_split(audio, sr):
+    """BS-RoFormer vocal / instrumental split. Returns (vocals, instrumental) or None."""
+    try:
+        import audio_separator  # noqa: F401
+    except Exception:
         return None
-    voc = out["vocals"]
-    inst = out.get("instrumental", audio - voc)
-    return voc, inst
+    out = uvr_separate(audio, sr, VOCAL_MODEL, "roformer")
+    voc = next((y for n, y in out.items() if "(vocals)" in n), None)
+    if voc is None:
+        return None
+    return voc, (audio - voc).astype(np.float32)
 
 
 DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
@@ -77,30 +98,8 @@ KIT = ("kick", "snare", "toms", "hh", "ride", "crash")
 
 def _drumsep(drums, sr):
     """Split the drum stem into kick, snare, toms, hh, ride, crash (MDX23C DrumSep)."""
-    from audio_separator.separator import Separator
-    with tempfile.TemporaryDirectory() as tmp:
-        src = os.path.join(tmp, "drums.wav")
-        sf.write(src, drums.T, sr, subtype="FLOAT")
-        if "drumsep" not in _MODELS:
-            sep = Separator(output_dir=tmp, output_format="WAV", model_file_dir=MODEL_DIR)
-            sep.load_model(model_filename=DRUMSEP_MODEL)
-            _MODELS["drumsep"] = sep
-        sep = _MODELS["drumsep"]
-        sep.output_dir = tmp
-        if getattr(sep, "model_instance", None) is not None:
-            sep.model_instance.output_dir = tmp
-        parts = {}
-        for p in sep.separate(src):
-            p = p if os.path.isabs(p) else os.path.join(tmp, p)
-            y, file_sr = sf.read(p, dtype="float32", always_2d=True)
-            name = os.path.basename(p).lower()
-            for k in KIT:
-                if f"({k})" in name:
-                    y = y.T[:, : drums.shape[1]]
-                    if y.shape[1] < drums.shape[1]:
-                        y = np.pad(y, ((0, 0), (0, drums.shape[1] - y.shape[1])))
-                    parts[k] = y
-    return parts
+    out = uvr_separate(drums, sr, DRUMSEP_MODEL, "drumsep")
+    return {k: y for n, y in out.items() for k in KIT if f"({k})" in n}
 
 
 MIN_SHARE = 0.12

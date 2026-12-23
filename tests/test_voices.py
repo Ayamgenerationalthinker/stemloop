@@ -90,4 +90,33 @@ def test_lead_and_backing(tmp_path):
     assert np.abs(a + b - v).max() < 1e-3                    # together they are exactly the original vocals
     # they key-change like any vocal part
     p = render.render_pitch(out, {**{"stem_vocals": "stems/vocals.flac"}, **made}, 2)
-    assert {"stem_lead_play", "stem_backing_play", "stem_vocals_play"} <= set(p)
+    assert {"stem_lead_play", "stem_backing_play"} <= set(p)
+    assert "stem_vocals_play" not in p          # the app plays lead + backing then: not shifted twice
+
+
+def test_key_change_made_before_the_split_covers_lead_and_backing(tmp_path, monkeypatch):
+    """Change key, then split lead/backing, then the same key again: lead and backing must come in
+    that key too (not stuck in the original key next to everything else)."""
+    from backend.webapp import run_render
+    jid = "11111111-1111-4111-8111-111111111111"
+    out = tmp_path / "jobs" / jid / "out"
+    (out / "stems").mkdir(parents=True)
+    lead = voice([220, 247, 262, 247])
+    choir = 0.6 * voice([165, 185, 196, 185], formants=((500, 80), (1500, 90), (2500, 120)))
+    sf.write(out / "stems" / "vocals.flac", np.stack([lead + choir] * 2, 1), SR)
+    sf.write(out / "stems" / "bass.flac", np.stack([voice([110] * 4)] * 2, 1), SR)
+    files = {"stem_vocals": "stems/vocals.flac", "stem_bass": "stems/bass.flac"}
+    store = {jid: {"status": "done", "report": {"files": files}}}
+
+    def fake_model(wav, folder):
+        lw, bw = folder / "l.wav", folder / "b.wav"
+        sf.write(lw, np.stack([lead] * 2, 1), SR)
+        sf.write(bw, np.stack([choir] * 2, 1), SR)
+        return lw, bw
+    monkeypatch.setattr(render, "_karaoke", fake_model)
+    first = run_render(tmp_path, store, "pitch", jid, {"semitones": 2, "key": f"{jid}:pitch:+2", "neighbours": False})
+    assert "stem_lead_play" not in first["urls"]
+    run_render(tmp_path, store, "voices", jid, {"key": f"{jid}:voices"})
+    assert f"{jid}:pitch:+2" not in store                 # the old key change is forgotten...
+    again = run_render(tmp_path, store, "pitch", jid, {"semitones": 2, "key": f"{jid}:pitch:+2", "neighbours": False})
+    assert {"stem_lead_play", "stem_backing_play", "stem_bass_play"} <= set(again["urls"])   # ...and redone with them

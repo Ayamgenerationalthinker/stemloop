@@ -43,6 +43,11 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
         job = store[job_id]
         files = job["report"]["files"]
         out = job_dir(data_dir, job_id) / "out"
+        if kind == "warm":                         # one key up and one down, before anyone asks
+            _warm_neighbours(data_dir, store, job_id, 0, commit)
+            result = {"status": "done"}
+            store[key] = {**result, "updated": time.time()}
+            return result
         if kind == "pitch":
             made = render.render_pitch(out, files, params["semitones"])
             result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
@@ -51,6 +56,11 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
             job = dict(store[job_id])                 # the song now has lead and backing vocals for good
             job["report"] = {**job["report"], "files": {**job["report"]["files"], **made}}
             store[job_id] = job
+            # key changes made before the split have no lead/backing: forget them, so the next one
+            # adds those two parts in that key (the parts already made are reused, so it's quick)
+            for m in range(-6, 7):
+                _forget(store, f"{job_id}:pitch:{m:+d}")
+            _forget(store, f"{job_id}:warm")
             result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
         else:
             title = Path(job.get("filename", "song")).stem
@@ -61,7 +71,39 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
         print("render failed", kind, job_id, traceback.format_exc())
         result = {"status": "error", "error": str(e) if isinstance(e, ValueError) else "That didn't work. Try again."}
     store[key] = {**result, "updated": time.time()}
+    if kind == "pitch" and result["status"] == "done" and params.get("neighbours", True):
+        _warm_neighbours(data_dir, store, job_id, params["semitones"], commit)
     return result
+
+
+def _forget(store, key):
+    try:
+        del store[key]
+    except KeyError:
+        pass
+
+
+def _warm_neighbours(data_dir, store, job_id, n, commit=_nop):
+    """After key n, get n+1 and n-1 ready on the same (already warm) machine: people usually step
+    the key one at a time, so the next tap plays at once. The person's answer for n went out first."""
+    from . import render
+    for m in (n + 1, n - 1):
+        if m == 0 or not -6 <= m <= 6:
+            continue
+        key = f"{job_id}:pitch:{m:+d}"
+        rec = store.get(key)
+        if rec and (rec["status"] == "done" or (rec["status"] == "working" and time.time() - rec["updated"] < 15 * 60)):
+            continue
+        store[key] = {"status": "working", "updated": time.time()}
+        try:
+            files = store[job_id]["report"]["files"]
+            made = render.render_pitch(job_dir(data_dir, job_id) / "out", files, m)
+            commit()
+            store[key] = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()},
+                          "updated": time.time()}
+        except Exception:
+            print("warming key failed", job_id, m, traceback.format_exc())
+            _forget(store, key)
 
 
 def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop, on_fail=None):
@@ -444,6 +486,22 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
                 raise HTTPException(429, "You've made 80 key changes today. Try again tomorrow.")
             store[day] = store.get(day, 0) + 1
         return public_task(task(key, "pitch", job_id, {"semitones": n}))
+
+    @app.post("/api/jobs/{job_id}/warm")
+    def warm_keys(job_id: str, request: Request):
+        """Called when a song opens: get one key up and one key down ready, so the first key change
+        plays at once. Quiet: never an error for the person, never counted as a key change."""
+        user = need_user(request)
+        job = done_job(job_id)
+        if job.get("tier") == "basic" or (job.get("report") or {}).get("tier") == "basic":
+            return {"status": "skipped"}                  # free songs don't change key
+        if all((store.get(f"{job_id}:pitch:{m:+d}") or {}).get("status") == "done" for m in (1, -1)):
+            return {"status": "done"}
+        day = f"warms:{user['id']}:{time.strftime('%Y-%m-%d', time.gmtime())}"
+        if store.get(day, 0) >= 60:
+            return {"status": "skipped"}
+        store[day] = store.get(day, 0) + 1
+        return public_task(task(f"{job_id}:warm", "warm", job_id, {}))
 
     @app.get("/api/jobs/{job_id}/pitch/{n}")
     def pitch_status(job_id: str, n: int):

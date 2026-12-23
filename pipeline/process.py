@@ -71,6 +71,8 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         finally:
             done.set()
     from .separate import stem_presence
+    from .cleanup import silence_gaps
+    stems = silence_gaps(stems, SR)      # parts go quiet when they rest: no background when soloed
     basic = quality == "basic" or bool(stems.pop("_basic", False))
     presence = stem_presence(stems)
     keep = ("vocals", "instrumental") if basic else STEM_NAMES      # free songs: vocals and the rest

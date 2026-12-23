@@ -65,6 +65,11 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
     key: p.key, gain: p.startGain ?? 0.85,
     url: n !== 0 && pitched.current[n]?.[`stem_${p.key}_play`] ? fileUrl(pitched.current[n][`stem_${p.key}_play`]) : p.url,
   })), [parts]);
+  // when the song opens, the server quietly gets one key up and one down ready (paid songs only)
+  useEffect(() => {
+    if (basic) return;
+    api(`/api/jobs/${song.id}/warm`, { method: "POST" }).catch(() => {});
+  }, [song.id, basic]);
   const keyTicket = useRef(0);
   const keyTimer = useRef<any>(null);
   useEffect(() => () => { keyTicket.current++; clearTimeout(keyTimer.current); }, []);
@@ -82,7 +87,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
       try {
         let r = await api(`/api/jobs/${song.id}/pitch`, { method: "POST", body: JSON.stringify({ semitones: n }) });
         while (ticket === keyTicket.current && r.status === "working") {
-          await new Promise((res) => setTimeout(res, 1500));
+          await new Promise((res) => setTimeout(res, 700));
           r = await api(`/api/jobs/${song.id}/pitch/${n}`);
         }
         if (ticket !== keyTicket.current) return;
@@ -95,7 +100,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
       } finally {
         if (ticket === keyTicket.current) setKeyBusy(false);
       }
-    }, 600);
+    }, 300);
   };
 
   // ---------- bars and loop
