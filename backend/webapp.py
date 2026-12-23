@@ -10,6 +10,7 @@
 `reload()` / `commit()` sync the shared file volume (no-ops locally).
 """
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -62,6 +63,12 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
                 _forget(store, f"{job_id}:pitch:{m:+d}")
             _forget(store, f"{job_id}:warm")
             result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
+        elif kind == "liveloops":
+            from pipeline.liveloops import make_live_loops
+            report = {**job["report"], "title": Path(job.get("filename", "song")).stem}
+            dest = out / "liveloops" / params["lid"]
+            meta = make_live_loops(out, files, report, params["request"], dest)
+            result = {"status": "done", "meta": meta}
         else:
             title = Path(job.get("filename", "song")).stem
             rel = render.render_export(out, files, params["gains"], params["semitones"], params["speed"], title)
@@ -592,6 +599,124 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if not rec:
             raise HTTPException(404, "Not started.")
         return JSONResponse({**public_task(rec), "id": eid}, headers={"cache-control": "no-store"})
+
+    # ------------------------------------------------------------ live loops (paid plans, owner only)
+    import hmac
+    from pipeline import liveloops as LL
+
+    def link_secret():
+        env = os.environ.get("STEMLOOP_LINK_SECRET")
+        if env:
+            return env.encode()
+        sec = store.get("secret:links")
+        if not sec:                                  # made once, kept with the job records
+            sec = __import__("secrets").token_hex(32)
+            store["secret:links"] = sec
+        return sec.encode()
+
+    def sign(job_id, lid, rel, exp):
+        msg = f"{job_id}/{lid}/{rel}/{exp}".encode()
+        return hmac.new(link_secret(), msg, hashlib.sha256).hexdigest()[:32]
+
+    def signed(job_id, lid, rel, hours=6):
+        exp = int(time.time()) + hours * 3600
+        from urllib.parse import quote
+        return f"/api/loopfile/{job_id}/{lid}/{quote(rel)}?exp={exp}&sig={sign(job_id, lid, rel, exp)}"
+
+    def own_paid_job(job_id, request):
+        """The song must be this person's own, finished, made in full, and they must be on a paid plan."""
+        user = need_user(request)
+        job = done_job(job_id)
+        if job.get("uid") != user["id"]:
+            raise HTTPException(404, "That song isn't ready.")    # someone else's song: as if it isn't there
+        need_full(job, "Live loops")
+        if not accounts.has_paid(user):
+            raise HTTPException(402, "Live loops are part of Unlimited. Go Unlimited to make them.")
+        return user, job
+
+    def check_loops_request(body, job):
+        dur = float((job.get("report") or {}).get("duration_seconds") or 0)
+        secs = (body or {}).get("sections")
+        if not isinstance(secs, list) or not 1 <= len(secs) <= 16:
+            raise HTTPException(400, "Choose between 1 and 16 sections.")
+        clean = []
+        for s in secs:
+            try:
+                a, b = float(s["start"]), float(s["end"])
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(400, "Each section needs a start and an end.")
+            if not (0 <= a < b <= dur + 0.5):
+                raise HTTPException(400, "A section is outside the song.")
+            length = s.get("length", "whole")
+            if length not in ("whole", 2, 4, 8, 16):
+                raise HTTPException(400, "Loop length must be the whole section, or 2, 4, 8 or 16 bars.")
+            clean.append({"name": str(s.get("name") or "Section")[:40], "start": round(a, 3), "end": round(b, 3), "length": length})
+        modes = [m for m in (body.get("modes") or []) if m in LL.MODES]
+        if not modes:
+            raise HTTPException(400, "Choose the full backing, the drums, or both.")
+        rate, bits = body.get("rate", 44100), body.get("bits", 24)
+        if rate not in LL.RATES or bits not in LL.BITS:
+            raise HTTPException(400, "Choose 44.1 or 48 kHz, 16 or 24-bit.")
+        return {"sections": clean, "modes": sorted(set(modes)), "rate": rate, "bits": bits,
+                "drums_in_backing": bool(body.get("drums_in_backing", True)),
+                "backing_vocals": bool(body.get("backing_vocals", False))}
+
+    def loops_public(job_id, lid, rec):
+        out = public_task(rec)
+        meta = rec.get("meta")
+        if rec.get("status") == "done" and meta:
+            loops = []
+            for e in meta["loops"]:
+                urls = {m: signed(job_id, lid, rel) for m, rel in e["files"].items()}
+                loops.append({**{k: v for k, v in e.items() if k != "files"}, "urls": urls,
+                              "file_names": {m: Path(rel).name for m, rel in e["files"].items()}})
+            out["meta"] = {**{k: v for k, v in meta.items() if k not in ("loops", "zip", "root")}, "loops": loops}
+            out["zip_url"] = signed(job_id, lid, meta["zip"])
+            out["zip_name"] = meta["zip"]
+        out["id"] = lid
+        return out
+
+    @app.post("/api/jobs/{job_id}/liveloops")
+    def liveloops_start(job_id: str, body: dict, request: Request):
+        user, job = own_paid_job(job_id, request)
+        req = check_loops_request(body, job)
+        lid = hashlib.sha256(json.dumps(req, sort_keys=True).encode()).hexdigest()[:16]
+        key = f"{job_id}:loops:{lid}"
+        if not store.get(key):                      # the same request again reuses the first result
+            day = f"loops:{user['id']}:{time.strftime('%Y-%m-%d', time.gmtime())}"
+            used = store.get(day, 0)
+            if used >= 40:
+                raise HTTPException(429, "You've made 40 loop packs today. Try again tomorrow.")
+            store[day] = used + 1
+        rec = task(key, "liveloops", job_id, {"request": req, "lid": lid})
+        return loops_public(job_id, lid, rec)
+
+    @app.get("/api/jobs/{job_id}/liveloops/{lid}")
+    def liveloops_status(job_id: str, lid: str, request: Request):
+        own_paid_job(job_id, request)
+        if not re.match(r"^[0-9a-f]{16}$", lid):
+            raise HTTPException(400, "Bad id.")
+        rec = store.get(f"{job_id}:loops:{lid}")
+        if not rec:
+            raise HTTPException(404, "Not started.")
+        return JSONResponse(loops_public(job_id, lid, rec), headers={"cache-control": "no-store"})
+
+    @app.get("/api/loopfile/{job_id}/{lid}/{path:path}")
+    def loop_file(job_id: str, lid: str, path: str, exp: int = 0, sig: str = ""):
+        """A loop or loop pack, through a signed link that only its owner was given and that expires."""
+        if not UUID_RE.match(job_id) or not re.match(r"^[0-9a-f]{16}$", lid):
+            raise HTTPException(400, "Bad link.")
+        if exp < time.time() or not hmac.compare_digest(sig, sign(job_id, lid, path, exp)):
+            raise HTTPException(403, "This download link has expired. Open the loops again to get a new one.")
+        base = (job_dir(data_dir, job_id) / "out" / "liveloops" / lid).resolve()
+        target = (base / path).resolve()
+        if base not in target.parents:
+            raise HTTPException(404, "Not found.")
+        if not target.is_file():
+            reload()
+        if not target.is_file():
+            raise HTTPException(404, "Not found.")
+        return FileResponse(target, filename=target.name, headers={"cache-control": "private, max-age=3600"})
 
     # ------------------------------------------------------------ accounts
     def auth_call(fn):

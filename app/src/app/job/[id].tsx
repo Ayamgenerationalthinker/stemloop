@@ -197,6 +197,12 @@ export default function JobScreen() {
                   <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Chart</Text>
                 </Pressable>
               ) : null}
+              {!basic && r.sections?.length ? (
+                <Pressable onPress={() => router.push({ pathname: "/loops/[id]", params: { id: String(id) } })} accessibilityRole="button"
+                  style={({ pressed }) => ({ height: 50, paddingHorizontal: 18, borderRadius: 16, backgroundColor: C.chip, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
+                  <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Live loops</Text>
+                </Pressable>
+              ) : null}
               <Pressable onPress={share} accessibilityRole="button" accessibilityLabel="Share"
                 style={({ pressed }) => ({ height: 50, paddingHorizontal: 20, borderRadius: 16, backgroundColor: C.chip, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
                 <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Share</Text>
