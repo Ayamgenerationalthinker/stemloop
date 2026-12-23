@@ -76,3 +76,10 @@ def song(bpm=76.0, jitter_ms=0.0, intro_bars=2, seed=1, wander=0.0):
             "chorus_bars": list(range(intro_bars + 8, intro_bars + 16)),
             "fill_bars": [intro_bars + 7, intro_bars + 15, intro_bars + 23], "starts": starts}
     return stems, info
+
+
+def variant(f, i):
+    """The same song as a different file (a few bytes added at the end), for tests that send many
+    songs: the server treats an identical file from the same person as the same job."""
+    name, data, kind = f
+    return (name, data + b"\0" * (i + 1), kind)

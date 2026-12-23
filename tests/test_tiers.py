@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.synth import variant
+
 from backend.accounts import Accounts
 from backend.webapp import create_app
 
@@ -25,7 +27,7 @@ def test_first_song_full_then_free_songs_basic(tmp_path, song):
     tok = c.post("/api/auth/signup", json={"name": "A", "email": "a@example.com", "password": "longpassword"}).json()["token"]
     H = {"authorization": f"Bearer {tok}"}
     first = c.post("/api/jobs", files={"file": song}, headers=H).json()["jobId"]
-    second = c.post("/api/jobs", files={"file": song}, headers=H).json()["jobId"]
+    second = c.post("/api/jobs", files={"file": variant(song, 1)}, headers=H).json()["jobId"]
     assert store[first]["tier"] == "full" and store[second]["tier"] == "basic"
 
     # pretend both finished
@@ -48,7 +50,7 @@ def test_first_song_full_then_free_songs_basic(tmp_path, song):
     acc._save(user)
     for j in (first, second):
         store[j] = {**store[j], "status": "done"}
-    third = c.post("/api/jobs", files={"file": song}, headers=H).json()["jobId"]
+    third = c.post("/api/jobs", files={"file": variant(song, 2)}, headers=H).json()["jobId"]
     assert store[third]["tier"] == "full"
 
 

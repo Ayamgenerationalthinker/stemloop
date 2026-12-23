@@ -27,6 +27,7 @@ interface Voice {
   setGain(v: number): void;
   setRate(r: number): void;
   setSrc(url: string): void;
+  nudge(f: number): void;     // play at f × the set speed for a moment (tiny catch-up, pitch kept)
   canPlay(): boolean;         // enough data to play on
   loaded(): number;           // 0..1: how much of the next few seconds is in
   duration(): number;
@@ -80,8 +81,16 @@ function webVoice(url: string, gain: number, rate: number): Voice {
       el.play().then(() => { if (mine === ticket) { el.pause(); el.muted = false; } })
         .catch(() => { if (mine === ticket) el.muted = false; });
     },
-    setGain: (v) => { level = v; if (node) node.gain.value = v; else el.volume = Math.min(1, v); },
+    setGain: (v) => {
+      level = v;
+      if (node && ctx) {         // a 10 ms glide, so muting a loud part never clicks
+        node.gain.cancelScheduledValues(ctx.currentTime);
+        node.gain.setTargetAtTime(v, ctx.currentTime, 0.01 / 3);
+      } else if (node) node.gain.value = v;
+      else el.volume = Math.min(1, v);
+    },
     setRate: (x) => { r = x; el.playbackRate = x; },
+    nudge: (f) => { const want = r * f; if (Math.abs(el.playbackRate - want) > 1e-4) el.playbackRate = want; },
     setSrc: (u) => { el.src = u; el.playbackRate = r; el.load(); },
     canPlay: () => el.readyState >= 3,
     loaded: () => {
@@ -114,6 +123,7 @@ function nativeVoice(url: string, gain: number, rate: number): Voice {
     prime: () => {},
     setGain: (v) => { p.volume = v; },
     setRate: (x) => { r = x; p.shouldCorrectPitch = true; p.setPlaybackRate(x, "high"); },
+    nudge: () => {},            // phones: speed changes are too slow to steer with; they re-sync by seeking
     setSrc: (u) => { p.replace({ uri: u }); if (r !== 1) p.setPlaybackRate(r, "high"); },
     canPlay: () => p.isLoaded && !p.isBuffering,
     loaded: () => (p.isLoaded && !p.isBuffering ? 1 : 0),
@@ -156,6 +166,7 @@ export class Mixer {
   private timer: any = null;
   private loop: [number, number] | null = null;
   private lastSync = 0;
+  private steering = new Set<string>();   // parts playing slightly fast or slow to catch up
   private rate = 1;
   private want = false;               // the person wants it playing
   private running = false;            // the parts are actually playing
@@ -190,9 +201,10 @@ export class Mixer {
   }
 
   private startAll(t: number) {
-    for (const v of this.all()) { v.setTime(t); v.play(); }
+    this.steering.clear();
+    for (const v of this.all()) { v.nudge(1); v.setTime(t); v.play(); }
     this.running = true;
-    this.lastSync = Date.now();
+    this.lastSync = Date.now() - 100;     // first check 100 ms after starting
   }
   private stopAll() {
     for (const v of this.all()) v.pause();
@@ -215,11 +227,22 @@ export class Mixer {
       if (this.loop && t >= this.loop[1] - 0.02) { this.seek(this.loop[0]); t = this.loop[0]; }
       else if (d && t >= d - 0.05) { this.pause(); this.seek(0); t = 0; }
       const now = Date.now();
-      if (now - this.lastSync > 300) {                            // keep every part on the first one's clock
+      if (now - this.lastSync > 200) {                            // keep every part on the first one's clock
         this.lastSync = now;
+        const web = Platform.OS === "web";
         for (const k of this.order.slice(1)) {
           const v = this.voices.get(k)!;
-          if (Math.abs(v.time() - t) > (Platform.OS === "web" ? 0.035 : 0.07) * Math.max(1, this.rate)) v.setTime(t);
+          const d = v.time() - t;                                 // > 0: this part is ahead
+          if (Math.abs(d) > (web ? 0.08 : 0.07) * Math.max(1, this.rate)) {
+            v.setTime(t); v.nudge(1); this.steering.delete(k);     // far off: jump
+          } else if (web && (Math.abs(d) > 0.004 || (this.steering.has(k) && Math.abs(d) > 0.0015))) {
+            // a few ms off: play up to 1.5% slower or faster until level (pitch kept), no jump to hear.
+            // (Measured: stronger steering overshoots, because the browser applies a new speed late.)
+            v.nudge(1 - Math.max(-0.015, Math.min(0.015, d / 0.6)));
+            this.steering.add(k);
+          } else if (this.steering.has(k)) {
+            v.nudge(1); this.steering.delete(k);
+          }
         }
       }
     }
@@ -281,7 +304,7 @@ export class Mixer {
     return { want: this.want, running: this.running, time: this.master().time(),
       parts: Object.fromEntries(this.order.map((k) => [k, { gain: this.gains.get(k), time: this.voices.get(k)!.time(), ready: this.voices.get(k)!.canPlay() }])) };
   }
-  setRate(r: number) { this.rate = r; for (const v of this.all()) v.setRate(r); }
+  setRate(r: number) { this.rate = r; this.steering.clear(); for (const v of this.all()) v.setRate(r); }
   setLoop(range: [number, number] | null) {
     this.loop = range;
     if (range && (this.state.time < range[0] || this.state.time > range[1])) this.seek(range[0]);

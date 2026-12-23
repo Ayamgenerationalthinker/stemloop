@@ -8,6 +8,8 @@ sys.path.insert(0, ".")
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.synth import variant
+
 import backend.accounts as A
 from backend.accounts import Accounts, AuthError
 from backend.durable import DurableStore
@@ -158,7 +160,7 @@ def test_too_many_songs_at_once(tmp_path, song):
     user["pass_until"] = time.time() + 86400        # Unlimited, so only the at-once limit applies
     acc._save(user)
     H = {"authorization": f"Bearer {tok}"}
-    for _ in range(3):
-        assert c.post("/api/jobs", files={"file": song}, headers=H).status_code == 200
-    r = c.post("/api/jobs", files={"file": song}, headers=H)
+    for i in range(3):
+        assert c.post("/api/jobs", files={"file": variant(song, i)}, headers=H).status_code == 200
+    r = c.post("/api/jobs", files={"file": variant(song, 9)}, headers=H)
     assert r.status_code == 429 and "Wait for one to finish" in r.json()["detail"]

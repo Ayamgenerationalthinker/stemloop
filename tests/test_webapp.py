@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from backend.webapp import create_app, run_job, cleanup
 from pipeline.audio import save_wav
 from pipeline.process import process
-from tests.synth import song
+from tests.synth import song, variant
 
 
 @pytest.fixture
@@ -85,8 +85,8 @@ def test_bad_audio_reports_error(setup):
 
 def test_daily_limit_and_cleanup(setup):
     client, store, data, mix = setup
-    ids = [client.post("/api/jobs", files={"file": ("s.wav", mix, "audio/wav")}).json()["jobId"] for _ in range(2)]
-    r = client.post("/api/jobs", files={"file": ("s.wav", mix, "audio/wav")})
+    ids = [client.post("/api/jobs", files={"file": variant(("s.wav", mix, "audio/wav"), i)}).json()["jobId"] for i in range(2)]
+    r = client.post("/api/jobs", files={"file": variant(("s.wav", mix, "audio/wav"), 5)})
     assert r.status_code == 429
     for i in ids:  # pretend they are 8 days old
         store[i] = {**store[i], "created": 0}
@@ -148,7 +148,7 @@ def test_key_change_and_mix_download(tmp_path):
     assert set(urls) >= {"stem_bass_play", "stem_other_play"} and not any("click" in k for k in urls)
     assert "stem_drums_play" not in urls                     # drums have no key: they keep their original file
     f = c.get(urls["stem_bass_play"])
-    assert "immutable" in f.headers["cache-control"]
+    assert "immutable" in f.headers["cache-control"] and "private" in f.headers["cache-control"]   # never a shared cache
     assert f.status_code == 200 and len(f.content) > 10000
     # the bass really moved up by about 2 semitones
     import numpy as np, io, soundfile as sf

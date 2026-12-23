@@ -135,9 +135,10 @@ def run_job(data_dir, store, job_id, process_fn, commit=_nop, reload=_nop, on_fa
         print("job failed", job_id, traceback.format_exc())
         job.update(status="error", error=(str(e) if isinstance(e, ValueError)
                    else "Processing failed. Please try another file.") + " This song wasn't counted.")
-        if on_fail:
+        if on_fail and not (store.get(job_id) or {}).get("refunded"):   # never give a song back twice
             try:
                 on_fail(job)
+                job["refunded"] = True
             except Exception:
                 print("refund failed", job_id, traceback.format_exc())
     store[job_id] = job
@@ -275,8 +276,25 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         from starlette.concurrency import run_in_threadpool
         return await run_in_threadpool(start_job, request, user, d, d / f"input{ext}", name, key, used)
 
+    def _same_song(user, path):
+        """The person already sent this exact file and its job is running or done: reuse it."""
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        dup_key = f"dup:{user['id']}:{h.hexdigest()[:32]}"
+        prev = store.get(dup_key)
+        rec = store.get(prev) if prev else None
+        if rec and rec.get("status") in ("queued", "processing", "done") and job_dir(data_dir, prev).exists():
+            return dup_key, prev
+        return dup_key, None
+
     def start_job(request, user, d, path, name, key, used):
         job_id = d.name
+        dup_key, prev = _same_song(user, path)
+        if prev:                                      # a double tap or a retry: no second job, no second charge
+            shutil.rmtree(d, ignore_errors=True)
+            return {"jobId": prev, "reused": True}
         minutes = _minutes(path)
         if minutes is None:                           # not audio we can read: refuse before charging
             shutil.rmtree(d, ignore_errors=True)
@@ -311,10 +329,11 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         try:
             spawn(job_id)
         except Exception:
-            store[job_id] = {**store[job_id], "status": "error",
+            store[job_id] = {**store[job_id], "status": "error", "refunded": True,
                              "error": "The processing server is unavailable. Try again shortly."}
             accounts.refund_song(user["id"], paid_with)
             raise HTTPException(502, "The processing server is unavailable.")
+        store[dup_key] = job_id
         return {"jobId": job_id}
 
     @app.post("/api/jobs/link")
@@ -353,7 +372,14 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             raise HTTPException(404, "Job not found.")
         # watchdog: a job whose worker went silent for 20 minutes has died (e.g. a restart)
         if job.get("status") in ("queued", "processing") and time.time() - job.get("updated", job.get("created", time.time())) > 20 * 60:
-            job = {**job, "status": "error", "error": "Processing stopped unexpectedly. Please upload the song again."}
+            job = {**job, "status": "error",
+                   "error": "Processing stopped unexpectedly. This song wasn't counted: please upload it again."}
+            if accounts and job.get("uid") and not job.get("refunded"):
+                try:          # the machine died (crash, out of memory, time limit): give the song back once
+                    accounts.refund_song(job["uid"], job.get("paid_with"))
+                    job["refunded"] = True
+                except Exception:
+                    print("refund failed", job_id, traceback.format_exc())
             store[job_id] = job
         out = {k: job.get(k) for k in ("status", "stage", "progress", "error", "report", "filename", "keep_days")}
         urls = {}
@@ -438,8 +464,9 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         kw = {}
         if download:
             kw["filename"] = re.sub(r'[\\/:*?"<>|]', "", download)[:150] or target.name
-        # a song's files never change once made (a new key or mix gets a new name), so phones keep them
-        return FileResponse(target, headers={"cache-control": "public, max-age=604800, immutable"}, **kw)
+        # a song's files never change once made (a new key or mix gets a new name), so phones keep them;
+        # "private": only the person's own phone may keep a copy, never a shared cache or CDN
+        return FileResponse(target, headers={"cache-control": "private, max-age=604800, immutable"}, **kw)
 
     # ------------------------------------------------------------ key change and mix download
     from . import render as R

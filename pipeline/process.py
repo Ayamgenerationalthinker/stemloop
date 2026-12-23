@@ -27,6 +27,16 @@ def _loudness_match(x, target_db=-18.0, peak=0.95):
 
 def process(song_path, out_dir, stems=None, quality="high", progress=lambda stage, pct: None):
     t_start = time.time()
+    timings, mark = {}, [None, t_start]          # seconds per stage, kept in the report (cost per stage)
+    outer = progress
+
+    def progress(stage, pct):
+        now = time.time()
+        if stage != mark[0]:
+            if mark[0] is not None:
+                timings[mark[0]] = round(timings.get(mark[0], 0) + now - mark[1], 2)
+            mark[0], mark[1] = stage, now
+        outer(stage, pct)
     out = Path(out_dir)
     for sub in ("stems", "loop", "click"):
         shutil.rmtree(out / sub, ignore_errors=True)
@@ -89,9 +99,11 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     def encode(name):
         p = save_wav(out / "stems" / f"{name}.flac", stems[name])
         return name, p, save_mp3_preview(p, "320k"), save_stream(p, 128)
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
-        for name, p, mp3, m4a in pool.map(encode, [n for n in keep if n in stems]):
-            files[f"stem_{name}"], files[f"stem_{name}_mp3"], files[f"stem_{name}_play"] = p, mp3, m4a
+    # saving the parts and analysing the music don't depend on each other: they run at the same time
+    # (the encoders are ffmpeg processes, so they don't hold up the analysis)
+    t_enc = time.time()
+    enc_pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2))
+    encoded = enc_pool.map(encode, [n for n in keep if n in stems])
 
     # 2. tempo and bars (for the click)
     progress("finding the tempo", 70)
@@ -170,6 +182,12 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     if not steady:
         warnings.append("The band's tempo moves in this song, so the click follows the band's own timing.")
 
+    progress("saving stems", 92)
+    for name, p, mp3, m4a in encoded:              # wait for the parts to finish saving
+        files[f"stem_{name}"], files[f"stem_{name}_mp3"], files[f"stem_{name}_play"] = p, mp3, m4a
+    enc_pool.shutdown()
+    timings["saving parts (alongside analysis)"] = round(time.time() - t_enc, 2)
+    progress("done", 99)
     report = {
         "duration_seconds": round(duration, 2),
         "bpm": round(bpm, 2), "bpm_half": rh["bpm_half"], "bpm_double": rh["bpm_double"],
@@ -179,7 +197,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "key": key["key"] if key else None, "key_confidence": key["confidence"] if key else None,
         "beats": [round(float(b), 3) for b in rh["beats"]], "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
         "meter": meter, "chords": chords, "sections": [] if basic else sections, "tier": "basic" if basic else "full",
-        "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1),
+        "warnings": warnings, "processing_seconds": round(time.time() - t_start, 1), "timings": timings,
         "files": {k: str(Path(v).relative_to(out)) for k, v in files.items()},
     }
     (out / "report.json").write_text(json.dumps(report, indent=2))

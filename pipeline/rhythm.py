@@ -9,6 +9,9 @@ import librosa
 HOP = 512
 
 
+_F2B = {}
+
+
 def _beat_this(path):
     """Neural beats + downbeats. Returns (beats, downbeats) in seconds or None."""
     try:
@@ -18,7 +21,9 @@ def _beat_this(path):
         return None
     try:
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        f2b = File2Beats(checkpoint_path="final0", device=device, dbn=False)
+        if device not in _F2B:                       # load once per machine, reuse for every song
+            _F2B[device] = File2Beats(checkpoint_path="final0", device=device, dbn=False)
+        f2b = _F2B[device]
         beats, downbeats = f2b(str(path))
         beats, downbeats = np.asarray(beats, float), np.asarray(downbeats, float)
         if len(beats) < 8 or len(downbeats) < 2:

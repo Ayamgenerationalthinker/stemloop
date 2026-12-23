@@ -9,6 +9,8 @@ sys.path.insert(0, ".")
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.synth import variant
+
 import backend.accounts as A
 from backend.accounts import Accounts, AuthError, Paystack
 from backend.webapp import create_app
@@ -143,11 +145,11 @@ def test_api_flow(tmp_path):
     me = c.get("/api/me", headers=H).json()
     assert me["me"]["welcome"] and me["payments"] and [p["id"] for p in me["packs"]] == ["month", "year"]
     # first song, then the free songs of the month
-    for _ in range(1 + A.FREE_SONGS):
-        assert c.post("/api/jobs", files={"file": song}, headers=H).status_code == 200
+    for i in range(1 + A.FREE_SONGS):
+        assert c.post("/api/jobs", files={"file": variant(song, i)}, headers=H).status_code == 200
         for j in spawned:                                        # each one finished
             store[j] = {**store[j], "status": "done"}
-    r = c.post("/api/jobs", files={"file": song}, headers=H)
+    r = c.post("/api/jobs", files={"file": variant(song, 50)}, headers=H)
     assert r.status_code == 402 and "free songs" in r.json()["detail"]
     assert len(c.get("/api/my/jobs", headers=H).json()["jobs"]) == 1 + A.FREE_SONGS
     # go yearly
@@ -155,7 +157,7 @@ def test_api_flow(tmp_path):
     ps.results[start["reference"]] = {"status": "success", "amount": 39900, "currency": "GHS"}
     conf = c.get(f"/api/pay/confirm/{start['reference']}", headers=H).json()
     assert conf["status"] == "paid" and conf["pass"] and conf["me"]["pass_plan"] == "Yearly"
-    assert c.post("/api/jobs", files={"file": song}, headers=H).status_code == 200
+    assert c.post("/api/jobs", files={"file": variant(song, 60)}, headers=H).status_code == 200
     assert c.get("/api/me", headers=H).json()["me"]["pass_left"] == A.PASS_CAP - 1
     # a forged webhook is refused
     assert c.post("/api/pay/webhook", content=b'{"event":"charge.success"}',
