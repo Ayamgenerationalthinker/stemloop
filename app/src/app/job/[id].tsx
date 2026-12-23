@@ -3,6 +3,7 @@ import { View, Text, Pressable, ScrollView, ActivityIndicator, Platform, Share, 
 import { router, useLocalSearchParams } from "expo-router";
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from "expo-audio";
 import { getJob, fileUrl, Job, API } from "@/api";
+import { api } from "@/auth";
 import { saveRecent } from "@/recent";
 import { download } from "@/download";
 import Ring from "@/components/Ring";
@@ -237,11 +238,13 @@ export default function JobScreen() {
 
           {/* mixer: every part together, each with its own volume */}
           <View style={{ marginTop: 26 }}>
-            <MixerView key={String(id)} wide={wide} busy={busy} basic={basic} onUnlock={unlock} exportOpen={exportOpen} setExportOpen={setExportOpen} zipUrl={u.all_zip}
+            <MixerView key={`${id}-${u.stem_lead_mp3 ? "split" : "one"}`} wide={wide} busy={busy} basic={basic} onUnlock={unlock} exportOpen={exportOpen} setExportOpen={setExportOpen} zipUrl={u.all_zip}
               song={{ id: String(id), title, duration: r.duration_seconds, bpm: r.bpm, meter: r.meter || Number(r.time_signature?.split("/")[0]) || 4,
                 key: r.key, downbeats: r.downbeats || [], chords: (r.chords || []) as [number, number, string][], sections: r.sections || [] }}
               parts={[
-                ...STEM_ORDER.filter((k) => (basic || k !== "instrumental") && u[`stem_${k}_mp3`]).map((k) => ({
+                // once the vocals are split, lead + backing replace the combined vocals
+                ...STEM_ORDER.filter((k) => (basic || k !== "instrumental") && u[`stem_${k}_mp3`]
+                  && !(k === "vocals" && u.stem_lead_mp3 && u.stem_backing_mp3)).map((k) => ({
                   // listen to the light stream; older songs only have the full-quality MP3
                   key: k, color: STEM[k].color, url: fileUrl(u[`stem_${k}_play`] || u[`stem_${k}_mp3`]), peaks: r.stem_peaks?.[k],
                   title: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Other instruments" : STEM[k].title,
@@ -252,6 +255,8 @@ export default function JobScreen() {
               ]}
               onDownload={(p) => save(p.key, p.key === "click" ? u.click_song_mp3 : u[`stem_${p.key}_mp3`], `${title} - ${p.title}.mp3`)} />
           </View>
+
+          {!basic && u.stem_vocals_mp3 && !u.stem_lead_mp3 ? <SplitVoices id={String(id)} onDone={setJob} /> : null}
 
           {/* the instrumental is a ready-made mix of everything but the vocals: download only */}
           {u.stem_instrumental_mp3 && !basic ? (
@@ -292,6 +297,44 @@ function Message({ text, onBack }: { text: string; onBack: () => void }) {
       <Pressable onPress={onBack} accessibilityRole="button"
         style={{ height: 50, paddingHorizontal: 24, borderRadius: 16, backgroundColor: C.blue, alignItems: "center", justifyContent: "center" }}>
         <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.onBlue }}>Back to your songs</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+// Split the vocals into the lead singer and the backing vocals (Unlimited). On a GPU this takes about a minute.
+function SplitVoices({ id, onDone }: { id: string; onDone: (j: Job) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const start = async () => {
+    setBusy(true); setMsg(null);
+    try {
+      let r = await api(`/api/jobs/${id}/voices`, { method: "POST" });
+      while (r.status === "working") {
+        await new Promise((res) => setTimeout(res, 2500));
+        r = await api(`/api/jobs/${id}/voices`);
+      }
+      if (r.status !== "done") throw new Error(r.error || "The split didn't work. Try again.");
+      onDone(await getJob(id));
+    } catch (e: any) {
+      setMsg(e.message); setBusy(false);
+    }
+  };
+  return (
+    <View style={{ marginTop: 10, borderRadius: 20, borderWidth: 1, borderColor: C.line, padding: 14, flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: "#F1EBFD", alignItems: "center", justifyContent: "center" }}>
+        <InstrumentIcon name="backing" color="#A35BE8" size={21} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Lead and backing vocals</Text>
+        <Text accessibilityLiveRegion="polite" style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, lineHeight: 18, color: msg ? C.danger : C.muted }}>
+          {msg || (busy ? "Splitting the voices. This takes about a minute." : "Hear the main singer and the choir separately.")}
+        </Text>
+      </View>
+      <Pressable onPress={start} disabled={busy} accessibilityRole="button" accessibilityLabel="Split lead and backing vocals"
+        style={({ pressed }) => ({ height: 42, paddingHorizontal: 16, borderRadius: 14, backgroundColor: C.ink, opacity: busy ? 0.5 : pressed ? 0.85 : 1,
+          alignItems: "center", justifyContent: "center" })}>
+        {busy ? <ActivityIndicator color="#fff" /> : <Text style={{ fontFamily: F.semibold, fontSize: 14, color: "#fff" }}>Split</Text>}
       </Pressable>
     </View>
   );

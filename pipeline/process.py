@@ -86,7 +86,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
     # full-quality FLAC + 320k MP3 for downloads, light AAC for listening; encoded in parallel
     def encode(name):
         p = save_wav(out / "stems" / f"{name}.flac", stems[name])
-        return name, p, save_mp3_preview(p, "320k"), save_stream(p, 96)
+        return name, p, save_mp3_preview(p, "320k"), save_stream(p, 128)
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
         for name, p, mp3, m4a in pool.map(encode, [n for n in keep if n in stems]):
             files[f"stem_{name}"], files[f"stem_{name}_mp3"], files[f"stem_{name}_play"] = p, mp3, m4a

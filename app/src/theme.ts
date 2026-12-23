@@ -27,6 +27,8 @@ export const WIDE = 900; // from here on the web gets the two-column layout
 // one colour per part, the same everywhere (artwork, results, song list)
 export const STEM = {
   vocals: { title: "Vocals", note: "Lead and backing vocals", color: "#5B6BFF" },
+  lead: { title: "Lead vocals", note: "The main singer", color: "#5B6BFF" },
+  backing: { title: "Backing vocals", note: "Choir, harmonies and responses", color: "#A35BE8" },
   instrumental: { title: "Instrumental", note: "Everything except the vocals", color: "#15161C" },
   drums: { title: "Drums", note: "Kit and percussion", color: "#2E44F0" },
   bass: { title: "Bass", note: "Bass guitar and low synths", color: "#D99A1E" },
@@ -36,5 +38,5 @@ export const STEM = {
   click: { title: "Metronome", note: "A click on every beat, in time with the song", color: "#6E7382" },
 } as const;
 export type StemKey = keyof typeof STEM;
-export const STEM_ORDER: StemKey[] = ["vocals", "instrumental", "drums", "bass", "guitar", "piano", "other"];
+export const STEM_ORDER: StemKey[] = ["vocals", "lead", "backing", "instrumental", "drums", "bass", "guitar", "piano", "other"];
 export const tint = (hex: string, a = 0.22) => hex + Math.round(a * 255).toString(16).padStart(2, "0");

@@ -1,13 +1,22 @@
 import Svg, { Path, Rect, Circle, Ellipse, Line } from "react-native-svg";
 
 // Line icons for each part of a song, drawn for this app (24 x 24, rounded strokes).
-export type Instrument = "vocals" | "drums" | "bass" | "guitar" | "piano" | "other" | "click" | "instrumental";
+export type Instrument = "vocals" | "lead" | "backing" | "drums" | "bass" | "guitar" | "piano" | "other" | "click" | "instrumental";
 
-export default function InstrumentIcon({ name, size = 22, color = "#15161C" }: { name: Instrument | string; size?: number; color?: string }) {
+export default function InstrumentIcon({ name: given, size = 22, color = "#15161C" }: { name: Instrument | string; size?: number; color?: string }) {
+  const name = given === "lead" ? "vocals" : given;
   const p = { stroke: color, strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, fill: "none" };
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden importantForAccessibility="no">
-      {name === "vocals" ? (
+      {name === "backing" ? (
+        <>
+          {/* two singers side by side */}
+          <Circle cx="8" cy="7.5" r="3" {...p} />
+          <Circle cx="16.5" cy="7.5" r="3" {...p} />
+          <Path d="M2.5 20c0-3.3 2.5-5.6 5.5-5.6s5.5 2.3 5.5 5.6" {...p} />
+          <Path d="M13.8 15.1c.8-.5 1.7-.7 2.7-.7 3 0 5 2.3 5 5.6" {...p} />
+        </>
+      ) : name === "vocals" ? (
         <>
           <Rect x="8.5" y="2.5" width="7" height="11" rx="3.5" {...p} />
           <Path d="M5.5 11a6.5 6.5 0 0 0 13 0" {...p} />

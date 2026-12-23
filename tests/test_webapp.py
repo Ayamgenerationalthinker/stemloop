@@ -145,22 +145,27 @@ def test_key_change_and_mix_download(tmp_path):
     r = c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()
     assert r["status"] == "done"
     urls = r["urls"]
-    assert set(urls) >= {"stem_drums_play", "stem_bass_play", "stem_other_play"} and not any("click" in k for k in urls)
+    assert set(urls) >= {"stem_bass_play", "stem_other_play"} and not any("click" in k for k in urls)
+    assert "stem_drums_play" not in urls                     # drums have no key: they keep their original file
     f = c.get(urls["stem_bass_play"])
     assert "immutable" in f.headers["cache-control"]
     assert f.status_code == 200 and len(f.content) > 10000
     # the bass really moved up by about 2 semitones
     import numpy as np, io, soundfile as sf
-    def pitch_of(raw):
+    def spectrum(raw):
         p = tmp_path / "x.audio"; p.write_bytes(raw); w = tmp_path / "x.wav"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(p), "-ac", "1", "-ar", "22050", str(w)], check=True)
         y, sr = sf.read(w)
-        spec = np.abs(np.fft.rfft(y)); freqs = np.fft.rfftfreq(len(y), 1 / sr)
-        band = (freqs > 30) & (freqs < 400)
-        return freqs[band][spec[band].argmax()]
-    orig = pitch_of(c.get(j["urls"]["stem_bass_mp3"]).content)
-    moved = pitch_of(f.content)
-    assert abs(12 * np.log2(moved / orig) - 2) < 0.4, (orig, moved)
+        return np.fft.rfftfreq(len(y), 1 / sr), np.abs(np.fft.rfft(y))
+    fa, sa = spectrum(c.get(j["urls"]["stem_bass_mp3"]).content)
+    fb, sb = spectrum(f.content)
+    near = lambda fr, sp, hz: sp[(fr > hz * 0.985) & (fr < hz * 1.015)].max()
+    band = (fa > 30) & (fa < 400)
+    low = fa[band][np.argmax(sa[band] > 0.3 * sa[band].max())]    # the lowest strong bass note
+    up = low * 2 ** (2 / 12)
+    # that note is now 2 semitones higher, and gone from where it was
+    assert near(fb, sb, up) > 0.3 * sb[(fb > 30) & (fb < 400)].max(), low
+    assert near(fb, sb, low) < 0.35 * near(fa, sa, low), low
     # asking again doesn't render again
     n = len(calls)
     assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()["status"] == "done" and len(calls) == n

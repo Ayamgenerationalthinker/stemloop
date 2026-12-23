@@ -31,14 +31,16 @@ def download_models():
     get_model("htdemucs_6s")
     from audio_separator.separator import Separator
     Separator(model_file_dir=MODEL_DIR).load_model(model_filename="model_bs_roformer_ep_317_sdr_12.9755.ckpt")
+    # lead and backing vocals (same name as backend/render.py KARAOKE_MODEL)
+    Separator(model_file_dir=MODEL_DIR).load_model(model_filename="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
     from beat_this.inference import File2Beats
     File2Beats(checkpoint_path="final0", device="cpu", dbn=False)
 
 
 gpu_image = (
     modal.Image.debian_slim(python_version="3.13")
-    .apt_install("ffmpeg")
-    .run_commands("ffmpeg -hide_banner -filters | grep -q rubberband")  # key changes need Rubber Band
+    .apt_install("ffmpeg", "rubberband-cli")
+    .run_commands("rubberband --version")  # key changes: Rubber Band's R3 engine (natural voices)
     .pip_install(
         "torch", "torchaudio", "demucs==4.1.0", "librosa==1.1.0", "soundfile", "scipy", "numpy",
         "tqdm", "einops", "soxr", "rotary-embedding-torch", "beat-this", "audio-separator[gpu]",
@@ -185,6 +187,14 @@ def render_task(kind: str, job_id: str, params: dict):
     return run_render(DATA, jobs, kind, job_id, params, commit=volume.commit, reload=volume.reload)
 
 
+# Lead and backing vocals: a big model, quick on a GPU (on CPU it takes many minutes, so it gets a big machine)
+@app.function(image=gpu_image, gpu=GPU, cpu=4.0 if GPU else 8.0, memory=16384, volumes={DATA: volume}, timeout=60 * 60,
+              max_containers=4)
+def voices_task(kind: str, job_id: str, params: dict):
+    from backend.webapp import run_render
+    return run_render(DATA, jobs, kind, job_id, params, commit=volume.commit, reload=volume.reload)
+
+
 @app.function(image=web_image, volumes={DATA: volume}, timeout=10 * 60, secrets=secrets)
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app()
@@ -196,7 +206,7 @@ def web():
     return create_app(DATA, jobs, spawn=lambda job_id: process_job.spawn(job_id),
                       reload=volume.reload, commit=volume.commit, site_dir=SITE,
                       accounts=Accounts(account_store()), paystack=_paystack(), webhook_secret="" if wh == "none" else wh,
-                      spawn_render=lambda kind, job_id, params: render_task.spawn(kind, job_id, params))
+                      spawn_render=lambda kind, job_id, params: (voices_task if kind == "voices" else render_task).spawn(kind, job_id, params))
 
 
 @app.function(image=web_image, volumes={DATA: volume}, schedule=modal.Cron("17 3 * * *"))

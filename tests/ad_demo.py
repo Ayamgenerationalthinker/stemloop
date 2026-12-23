@@ -120,6 +120,16 @@ if __name__ == "__main__":
     def spawn_render(kind, job_id, params):
         threading.Thread(target=run_render, args=(data, store, kind, job_id, params), daemon=True).start()
 
+    import os
+    if os.environ.get("AD_FAKE_VOICES"):           # UI checks only: a quick stand-in for the lead/backing model
+        import soundfile as sf
+        from backend import render
+
+        def fake(wav, folder):
+            v, sr = sf.read(str(wav), dtype="float32")
+            sf.write(str(folder / "l.wav"), v * 0.7, sr); sf.write(str(folder / "b.wav"), v * 0.3, sr)
+            return folder / "l.wav", folder / "b.wav"
+        render._karaoke = fake
     app = create_app(data, store, spawn, site_dir="app/dist", daily_limit=50, accounts=Accounts({}),
                      paystack=FakePaystack(), spawn_render=spawn_render)
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")

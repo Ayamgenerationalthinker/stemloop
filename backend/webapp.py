@@ -46,6 +46,12 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
         if kind == "pitch":
             made = render.render_pitch(out, files, params["semitones"])
             result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
+        elif kind == "voices":
+            made = render.render_voices(out, files)
+            job = dict(store[job_id])                 # the song now has lead and backing vocals for good
+            job["report"] = {**job["report"], "files": {**job["report"]["files"], **made}}
+            store[job_id] = job
+            result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
         else:
             title = Path(job.get("filename", "song")).stem
             rel = render.render_export(out, files, params["gains"], params["semitones"], params["speed"], title)
@@ -340,7 +346,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         base = job_dir(data_dir, job_id) / "out"
         title = re.sub(r'[\\/:*?"<>|]', "", Path(job.get("filename", "song")).stem)[:100] or "song"
         has_extra = "stem_guitar_mp3" in files or "stem_piano_mp3" in files
-        names = {"vocals": "Vocals", "instrumental": "Instrumental", "drums": "Drums", "bass": "Bass", "guitar": "Guitar",
+        names = {"vocals": "Vocals", "lead": "Lead vocals", "backing": "Backing vocals", "instrumental": "Instrumental",
+                 "drums": "Drums", "bass": "Bass", "guitar": "Guitar",
                  "piano": "Piano and keys", "other": "Other instruments" if has_extra else "Keys and other"}
         bpm, key, meter = rep.get("bpm") or 0, rep.get("key") or "", int(rep.get("meter") or 4)
         tag = " - ".join(x for x in (f"{round(bpm)} BPM" if bpm else "", key) if x)
@@ -444,6 +451,34 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if not rec:
             raise HTTPException(404, "Not started.")
         return JSONResponse(public_task(rec), headers={"cache-control": "no-store"})
+
+    @app.post("/api/jobs/{job_id}/voices")
+    def voices_start(job_id: str, request: Request):
+        """Split the vocals into lead and backing vocals (Unlimited)."""
+        user = need_user(request)
+        job = done_job(job_id)
+        need_full(job, "Splitting lead and backing vocals")
+        files = (job.get("report") or {}).get("files") or {}
+        if "stem_lead_play" in files:
+            return {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in files.items()
+                                               if k.startswith(("stem_lead", "stem_backing"))}}
+        if not ("stem_vocals" in files or "stem_vocals_mp3" in files):
+            raise HTTPException(400, "This song has no vocals to split.")
+        key = f"{job_id}:voices"
+        if not store.get(key):
+            day = f"voices:{user['id']}:{time.strftime('%Y-%m-%d', time.gmtime())}"
+            if store.get(day, 0) >= 20:
+                raise HTTPException(429, "You've split 20 songs' vocals today. Try again tomorrow.")
+            store[day] = store.get(day, 0) + 1
+        return public_task(task(key, "voices", job_id, {}))
+
+    @app.get("/api/jobs/{job_id}/voices")
+    def voices_status(job_id: str):
+        done_job(job_id)
+        t = store.get(f"{job_id}:voices")
+        if not t:
+            raise HTTPException(404, "Not started.")
+        return public_task(t)
 
     @app.post("/api/jobs/{job_id}/export")
     def export_start(job_id: str, body: dict, request: Request):

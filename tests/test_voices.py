@@ -1,0 +1,93 @@
+"""Key changes keep voices natural and every part in time; lead and backing vocals."""
+import subprocess
+import sys
+
+sys.path.insert(0, ".")
+import numpy as np
+import pytest
+import scipy.signal as S
+import soundfile as sf
+
+from backend import render
+
+SR = 44100
+pytestmark = pytest.mark.skipif(subprocess.run(["which", "rubberband"], capture_output=True).returncode != 0,
+                                reason="needs the rubberband tool")
+
+
+def voice(f0s, dur=4.0, formants=((700, 80), (1220, 90), (2600, 120))):
+    """A sung vowel: pitch moving with vibrato, shaped by fixed formants (what makes a voice a voice)."""
+    t = np.arange(int(dur * SR)) / SR
+    f0 = np.interp(t, np.linspace(0, dur, len(f0s)), f0s) * (1 + 0.012 * np.sin(2 * np.pi * 5.5 * t))
+    ph = np.cumsum(2 * np.pi * f0 / SR)
+    src = sum(np.sin(k * ph) / k for k in range(1, 50))
+    y = np.zeros_like(src)
+    for fc, bw in formants:
+        b, a = S.iirpeak(fc / (SR / 2), fc / bw)
+        y += S.lfilter(b, a, src)
+    y *= np.minimum(1, t * 8) * np.minimum(1, (dur - t) * 8)
+    return (y / np.abs(y).max() * 0.5).astype(np.float32)
+
+
+def distance_db(truth, y):
+    """How far a result is from a perfect key change, in dB (spectra compared where the sound is)."""
+    n = min(len(truth), len(y))
+    a, b = truth[int(0.3 * SR):n - int(0.3 * SR)], y[int(0.3 * SR):n - int(0.3 * SR)]
+    _, _, A = S.stft(a, SR, nperseg=4096)
+    _, _, B = S.stft(b, SR, nperseg=4096)
+    A, B = 20 * np.log10(np.abs(A) + 1e-4), 20 * np.log10(np.abs(B) + 1e-4)
+    m = A > A.max() - 60
+    return float(np.sqrt(np.mean((A[m] - B[m]) ** 2)))
+
+
+@pytest.mark.parametrize("semis", [3, -5])
+def test_voice_stays_natural(tmp_path, semis):
+    r = 2 ** (semis / 12)
+    src = tmp_path / "v.flac"
+    sf.write(src, voice([196, 220, 247, 220]), SR)
+    render.stretch(src, tmp_path / "out.flac", semitones=semis, voice=True)
+    y, _ = sf.read(tmp_path / "out.flac")
+    truth = voice([196 * r, 220 * r, 247 * r, 220 * r])       # same singer (formants), new notes
+    chipmunk = voice([196 * r, 220 * r, 247 * r, 220 * r], formants=((700 * r, 80), (1220 * r, 90), (2600 * r, 120)))
+    assert distance_db(truth, y) < 3.0                       # close to the singer singing it in the new key
+    assert distance_db(truth, y) < distance_db(chipmunk, y)  # and closer to that than to a chipmunk/DJ voice
+
+
+def test_parts_stay_in_time(tmp_path):
+    x = np.zeros(SR * 6, np.float32)
+    t = np.arange(int(0.05 * SR)) / SR
+    for k in range(1, 6):
+        x[k * SR:k * SR + len(t)] += np.sin(2 * np.pi * 440 * t) * np.exp(-t * 60)
+    sf.write(tmp_path / "i.flac", np.stack([x, x], 1), SR)
+    for semis, speed in ((3, 1.0), (-4, 1.0), (2, 0.8)):
+        render.stretch(tmp_path / "i.flac", tmp_path / "o.flac", semitones=semis, speed=speed, voice=True)
+        y, _ = sf.read(tmp_path / "o.flac")
+        env = np.abs(y.mean(1))
+        for k in range(1, 6):
+            c = int(k / speed * SR)
+            w = env[c - int(0.2 * SR):c + int(0.2 * SR)]
+            onset = (np.argmax(w > w.max() * 0.2) + c - int(0.2 * SR)) / SR
+            assert abs(onset - k / speed) < 0.005            # within 5 ms of where it belongs
+
+
+def test_lead_and_backing(tmp_path):
+    out = tmp_path / "out"
+    (out / "stems").mkdir(parents=True)
+    lead = voice([220, 247, 262, 247])
+    choir = 0.6 * voice([165, 185, 196, 185], formants=((500, 80), (1500, 90), (2500, 120)))
+    sf.write(out / "stems" / "vocals.flac", np.stack([lead + choir] * 2, 1), SR)
+
+    def fake_model(wav, folder):                             # stands in for the karaoke model in tests
+        lw, bw = folder / "l.wav", folder / "b.wav"
+        sf.write(lw, np.stack([lead] * 2, 1), SR)
+        sf.write(bw, np.stack([choir] * 2, 1), SR)
+        return lw, bw
+    made = render.render_voices(out, {"stem_vocals": "stems/vocals.flac"}, separate=fake_model)
+    assert {"stem_lead", "stem_backing", "stem_lead_play", "stem_backing_play", "stem_lead_mp3"} <= set(made)
+    a, _ = sf.read(out / made["stem_lead"])
+    b, _ = sf.read(out / made["stem_backing"])
+    v, _ = sf.read(out / "stems" / "vocals.flac")
+    assert np.abs(a + b - v).max() < 1e-3                    # together they are exactly the original vocals
+    # they key-change like any vocal part
+    p = render.render_pitch(out, {**{"stem_vocals": "stems/vocals.flac"}, **made}, 2)
+    assert {"stem_lead_play", "stem_backing_play", "stem_vocals_play"} <= set(p)
