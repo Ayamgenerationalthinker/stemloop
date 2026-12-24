@@ -8,13 +8,13 @@ import TopBar from "@/components/TopBar";
 import { BackIcon, PlayIcon, PauseIcon, DownloadIcon } from "@/components/Icon";
 import { C, F, WIDE } from "@/theme";
 
-type Sec = { name: string; start: number; end: number; on: boolean; length: "whole" | number };
+type Sec = { name: string; start: number; end: number; on: boolean };
 type Loop = {
-  name: string; start: number; end: number; bars: number; bpm: number; steady: boolean; bpm_range: [number, number] | null;
-  time_signature: string | null; repeat: { label: string; text: string }; drums_quality?: { label: string; text: string };
+  name: string; start: number; end: number; bars: number; bpm: number; steady: boolean;
+  time_signature: string | null; status: { label: string; title: string; text: string };
   urls: Record<string, string>; file_names: Record<string, string>;
 };
-type Result = { status: string; error?: string; id: string; meta?: { loops: Loop[]; notes: string[]; sample_rate: number; bit_depth: number };
+type Result = { status: string; error?: string; id: string; meta?: { loops: Loop[]; sample_rate: number; bit_depth: number };
   zip_url?: string; zip_name?: string };
 
 const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
@@ -69,11 +69,8 @@ export default function LiveLoops() {
   const [job, setJob] = useState<Job | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [secs, setSecs] = useState<Sec[]>([]);
-  const [modes, setModes] = useState({ backing: true, drums: true });
-  const [drumsInBacking, setDrumsInBacking] = useState(true);
-  const [singers, setSingers] = useState(false);
+  const [length, setLength] = useState<2 | 4 | 8>(4);
   const [rate, setRate] = useState<44100 | 48000>(44100);
-  const [bits, setBits] = useState<24 | 16>(24);
   const [res, setRes] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -83,10 +80,7 @@ export default function LiveLoops() {
     getJob(jobId).then((j) => {
       setJob(j);
       const r = j.report;
-      setSecs((r?.sections || []).map((s, i) => {
-        const bars = (r?.downbeats || []).filter((d) => d >= s.start - 0.05 && d < s.end - 0.05).length;
-        return { name: s.name, start: s.start, end: s.end, on: i < 4, length: bars > 16 ? 8 : "whole" };
-      }));
+      setSecs((r?.sections || []).map((s, i) => ({ name: s.name, start: s.start, end: s.end, on: i < 3 })));
     }).catch((e) => setErr(e.message || "This song couldn't be loaded."));
   }, [jobId]);
 
@@ -99,23 +93,10 @@ export default function LiveLoops() {
   }, [jobId, signedIn]);
 
   const r = job?.report;
-  const db = r?.downbeats || [];
   const title = (job?.filename || "Song").replace(/\.[^.]+$/, "");
   const paid = passActive(me) || (me?.credits || 0) > 0;
   const basic = r?.tier === "basic";
-  const hasSingers = !!r?.files?.stem_backing;
-  const barsOf = (s: Sec) => db.filter((d) => d >= s.start - 0.05 && d < s.end - 0.05).length;
   const chosen = secs.filter((s) => s.on);
-
-  const nudge = (i: number, which: "start" | "end", dir: 1 | -1) => setSecs((all) => all.map((s, k) => {
-    if (k !== i) return s;
-    const t = s[which];
-    const idx = db.findIndex((d) => Math.abs(d - t) < 0.06);
-    const pos = idx >= 0 ? idx + dir : dir > 0 ? db.findIndex((d) => d > t) : db.length - 1 - [...db].reverse().findIndex((d) => d < t);
-    const nt = which === "end" && pos >= db.length ? r!.duration_seconds : db[Math.max(0, Math.min(db.length - 1, pos))];
-    const next = { ...s, [which]: nt };
-    return next.end - next.start > 1 ? next : s;
-  }));
 
   async function poll(lid: string) {
     try {
@@ -132,14 +113,11 @@ export default function LiveLoops() {
   async function extract() {
     setMsg(null);
     pv.stop();
-    const m = (Object.keys(modes) as ("backing" | "drums")[]).filter((k) => modes[k]);
-    if (!chosen.length) return setMsg("Choose at least one section.");
-    if (!m.length) return setMsg("Choose the full backing, the drums, or both.");
+    if (!chosen.length) return setMsg("Tick at least one part of the song.");
     setBusy(true);
     try {
       const out: Result = await api(`/api/jobs/${jobId}/liveloops`, { method: "POST", body: JSON.stringify({
-        sections: chosen.map((s) => ({ name: s.name, start: s.start, end: s.end, length: s.length })),
-        modes: m, rate, bits, drums_in_backing: drumsInBacking, backing_vocals: singers && hasSingers }) });
+        sections: chosen.map((s) => ({ name: s.name, start: s.start, end: s.end, length })), rate, bits: 24 }) });
       store.set(`loops:${jobId}`, out.id);
       setRes(out);
       if (out.status === "working") await poll(out.id);
@@ -161,12 +139,6 @@ export default function LiveLoops() {
     <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={a11y || text} accessibilityState={{ selected: on, disabled }}
       style={{ minHeight: 36, paddingHorizontal: 14, borderRadius: 18, justifyContent: "center", backgroundColor: on ? C.ink : C.chip, opacity: disabled ? 0.4 : 1 }}>
       <Text style={{ fontFamily: F.semibold, fontSize: 13, color: on ? "#fff" : C.ink }}>{text}</Text>
-    </Pressable>
-  );
-  const small = (text: string, onPress: () => void, a11y: string) => (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={a11y} hitSlop={6}
-      style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: C.chip, alignItems: "center", justifyContent: "center" }}>
-      <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>{text}</Text>
     </Pressable>
   );
   const step = (n: number, text: string) => (
@@ -201,7 +173,7 @@ export default function LiveLoops() {
 
   const playKey = (k: string) => pv.playing === k;
   const previewSection = (s: Sec, i: number) => {
-    const src = modes.backing ? job?.urls?.stem_instrumental_play : job?.urls?.stem_drums_play;
+    const src = job?.urls?.stem_drums_play;
     if (!src) return;
     const k = `sec${i}`;
     if (playKey(k)) pv.stop();
@@ -229,7 +201,7 @@ export default function LiveLoops() {
                 {title}   {Math.round(r.bpm)} BPM   {r.time_signature}
               </Text>
               <Text style={{ marginTop: 10, fontFamily: F.regular, fontSize: 15, lineHeight: 22, color: C.ink }}>
-                {"Cut the song\u2019s sections into backing loops to play in Ableton Live while you play along. Every loop starts on the first beat of a bar and lasts whole bars."}
+                {"Take the beat loop from any part of the song, ready to play in Ableton Live while you play along."}
               </Text>
 
               {basic || !paid ? (
@@ -249,102 +221,57 @@ export default function LiveLoops() {
               ) : (
                 <>
                   {strip}
-                  {step(1, "Choose the sections")}
-                  <Text style={{ marginBottom: 10, fontFamily: F.regular, fontSize: 13, color: C.muted }}>
-                    Sections were found by listening to the song: rename them, and move their start and end by a bar if needed.
-                  </Text>
-                  {secs.map((s, i) => {
-                    const bars = barsOf(s);
-                    return (
-                      <View key={i} style={{ paddingVertical: 12, borderTopWidth: 1, borderColor: C.line, gap: 8 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                          <Pressable onPress={() => setSecs((all) => all.map((x, k) => (k === i ? { ...x, on: !x.on } : x)))}
-                            accessibilityRole="checkbox" accessibilityState={{ checked: s.on }} accessibilityLabel={`Use ${s.name}`}
-                            style={{ width: 26, height: 26, borderRadius: 7, borderWidth: 2, borderColor: s.on ? C.blue : "#C9CCD6",
-                              backgroundColor: s.on ? C.blue : "transparent", alignItems: "center", justifyContent: "center" }}>
-                            {s.on ? <Text style={{ color: "#fff", fontFamily: F.bold, fontSize: 14 }}>✓</Text> : null}
-                          </Pressable>
-                          <TextInput value={s.name} maxLength={40} accessibilityLabel={`Name of section ${i + 1}`}
-                            onChangeText={(v) => setSecs((all) => all.map((x, k) => (k === i ? { ...x, name: v } : x)))}
-                            style={{ flex: 1, minWidth: 0, fontFamily: F.semibold, fontSize: 16, color: C.ink, paddingVertical: 6,
-                              borderBottomWidth: 1, borderColor: C.line }} />
-                          <Pressable onPress={() => previewSection(s, i)} accessibilityRole="button"
-                            accessibilityLabel={`${playKey(`sec${i}`) ? "Stop" : "Preview"} ${s.name}`}
-                            style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: playKey(`sec${i}`) ? C.blue : C.chip, alignItems: "center", justifyContent: "center" }}>
-                            {playKey(`sec${i}`) ? <PauseIcon color="#fff" size={16} /> : <PlayIcon color={C.ink} size={16} />}
-                          </Pressable>
-                        </View>
-                        <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted, paddingLeft: 36 }}>
-                          {mmss(s.start)} to {mmss(s.end)}   {bars} {bars === 1 ? "bar" : "bars"}
-                        </Text>
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingLeft: 36 }}>
-                          <Text style={{ fontFamily: F.regular, fontSize: 12, color: C.muted }}>Start</Text>
-                          {small("−", () => nudge(i, "start", -1), `Start of ${s.name} one bar earlier`)}
-                          {small("+", () => nudge(i, "start", 1), `Start of ${s.name} one bar later`)}
-                          <Text style={{ fontFamily: F.regular, fontSize: 12, color: C.muted, marginLeft: 14 }}>End</Text>
-                          {small("−", () => nudge(i, "end", -1), `End of ${s.name} one bar earlier`)}
-                          {small("+", () => nudge(i, "end", 1), `End of ${s.name} one bar later`)}
-                        </View>
-                        {s.on ? (
-                          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 36 }}>
-                            {chip(s.length === "whole", "Whole section", () => setSecs((all) => all.map((x, k) => (k === i ? { ...x, length: "whole" } : x))))}
-                            {[8, 4, 2].filter((n) => n < bars).map((n) => (
-                              <View key={n}>{chip(s.length === n, `Best ${n} bars`, () => setSecs((all) => all.map((x, k) => (k === i ? { ...x, length: n } : x))),
-                                `Best ${n}-bar loop in ${s.name}`)}</View>
-                            ))}
-                          </View>
-                        ) : null}
+                  {step(1, "Tick the parts you want")}
+                  {secs.map((s, i) => (
+                    <View key={i} style={{ minHeight: 60, flexDirection: "row", alignItems: "center", gap: 12, borderTopWidth: 1, borderColor: C.line, paddingVertical: 8 }}>
+                      <Pressable onPress={() => setSecs((all) => all.map((x, k) => (k === i ? { ...x, on: !x.on } : x)))}
+                        accessibilityRole="checkbox" accessibilityState={{ checked: s.on }} accessibilityLabel={`Use ${s.name}`}
+                        style={{ width: 28, height: 28, borderRadius: 8, borderWidth: 2, borderColor: s.on ? C.blue : "#C9CCD6",
+                          backgroundColor: s.on ? C.blue : "transparent", alignItems: "center", justifyContent: "center" }}>
+                        {s.on ? <Text style={{ color: "#fff", fontFamily: F.bold, fontSize: 15 }}>✓</Text> : null}
+                      </Pressable>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <TextInput value={s.name} maxLength={40} accessibilityLabel={`Name of part ${i + 1}`}
+                          onChangeText={(v) => setSecs((all) => all.map((x, k) => (k === i ? { ...x, name: v } : x)))}
+                          style={{ fontFamily: F.semibold, fontSize: 16, color: C.ink, paddingVertical: 2 }} />
+                        <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted }}>{mmss(s.start)} to {mmss(s.end)}</Text>
                       </View>
-                    );
-                  })}
-
-                  {step(2, "Choose what to extract")}
-                  <View style={{ gap: 10 }}>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                      {chip(modes.backing, "Full backing", () => setModes({ ...modes, backing: !modes.backing }))}
-                      {chip(modes.drums, "Drums and percussion", () => setModes({ ...modes, drums: !modes.drums }))}
+                      <Pressable onPress={() => previewSection(s, i)} accessibilityRole="button"
+                        accessibilityLabel={`${playKey(`sec${i}`) ? "Stop" : "Hear"} the beat of ${s.name}`}
+                        style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: playKey(`sec${i}`) ? C.blue : C.chip, alignItems: "center", justifyContent: "center" }}>
+                        {playKey(`sec${i}`) ? <PauseIcon color="#fff" size={16} /> : <PlayIcon color={C.ink} size={16} />}
+                      </Pressable>
                     </View>
-                    {modes.backing ? (
-                      <View style={{ gap: 8 }}>
-                        <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted }}>The band without the lead singer. For a live drummer, leave the drums out.</Text>
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                          {chip(drumsInBacking, "Drums in the backing", () => setDrumsInBacking(true))}
-                          {chip(!drumsInBacking, "No drums", () => setDrumsInBacking(false))}
-                          {chip(singers && hasSingers, singers && hasSingers ? "Backing singers in" : "Add backing singers", () => setSingers(!singers),
-                            undefined, !hasSingers)}
-                        </View>
-                        {!hasSingers ? (
-                          <Text style={{ fontFamily: F.regular, fontSize: 12, color: C.muted }}>To keep the backing singers, split lead and backing vocals on the song page first.</Text>
-                        ) : null}
-                      </View>
-                    ) : null}
-                  </View>
+                  ))}
 
-                  {step(3, "Choose the file format")}
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                  {step(2, "Choose the loop length")}
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    {([2, 4, 8] as const).map((n) => <View key={n}>{chip(length === n, `${n} bars`, () => setLength(n))}</View>)}
+                  </View>
+                  <Text style={{ marginTop: 8, fontFamily: F.regular, fontSize: 13, color: C.muted }}>
+                    {"Unmix picks the steadiest bars of each part. Each loop is the song\u2019s own beat, with nothing else in it."}
+                  </Text>
+                  <View style={{ marginTop: 14, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted }}>WAV, 24-bit, at</Text>
                     {chip(rate === 44100, "44.1 kHz", () => setRate(44100))}
                     {chip(rate === 48000, "48 kHz", () => setRate(48000))}
-                    <View style={{ width: 8 }} />
-                    {chip(bits === 24, "24-bit", () => setBits(24))}
-                    {chip(bits === 16, "16-bit", () => setBits(16))}
                   </View>
-                  <Text style={{ marginTop: 8, fontFamily: F.regular, fontSize: 12, color: C.muted }}>WAV files. Ableton Live opens both rates; 48 kHz suits most live audio interfaces.</Text>
 
                   <Pressable onPress={extract} disabled={busy} accessibilityRole="button"
-                    style={({ pressed }) => ({ marginTop: 26, height: 54, borderRadius: 16, backgroundColor: C.blue, opacity: busy ? 0.6 : pressed ? 0.85 : 1,
+                    style={({ pressed }) => ({ marginTop: 26, height: 56, borderRadius: 16, backgroundColor: C.blue, opacity: busy ? 0.6 : pressed ? 0.85 : 1,
                       flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10 })}>
                     {busy ? <ActivityIndicator color="#fff" /> : null}
-                    <Text style={{ fontFamily: F.semibold, fontSize: 16, color: "#fff" }}>
-                      {busy ? "Making your loops…" : `Make ${chosen.length} ${chosen.length === 1 ? "loop" : "loops"}`}
+                    <Text style={{ fontFamily: F.semibold, fontSize: 17, color: "#fff" }}>
+                      {busy ? "Getting the loops…" : `Get ${chosen.length} ${chosen.length === 1 ? "loop" : "loops"}`}
                     </Text>
                   </Pressable>
                   {msg ? <Text style={{ marginTop: 10, fontFamily: F.semibold, fontSize: 14, color: C.danger }}>{msg}</Text> : null}
                   {res?.status === "error" ? <Text style={{ marginTop: 10, fontFamily: F.semibold, fontSize: 14, color: C.danger }}>{res.error}</Text> : null}
 
                   {res?.status === "done" && res.meta ? (
-                    <View style={{ marginTop: 30 }}>
+                    <View style={{ marginTop: 32 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-                        <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: 20, color: C.ink }}>Your loops</Text>
+                        <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: 22, color: C.ink }}>Your loops</Text>
                         {res.zip_url ? (
                           <Pressable onPress={() => download(res.zip_url!, res.zip_name || "Live loops.zip")} accessibilityRole="button" accessibilityLabel="Download all loops as a ZIP"
                             style={{ height: 44, paddingHorizontal: 16, borderRadius: 14, backgroundColor: C.ink, flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -353,48 +280,40 @@ export default function LiveLoops() {
                           </Pressable>
                         ) : null}
                       </View>
-                      <Text style={{ marginTop: 4, fontFamily: F.regular, fontSize: 13, color: C.muted }}>
-                        {res.meta.sample_rate / 1000} kHz, {res.meta.bit_depth}-bit WAV, with a tempo sheet and Ableton notes in the ZIP. Links last 6 hours; open this page again for new ones.
-                      </Text>
-                      {res.meta.notes.map((n, i) => <Text key={i} style={{ marginTop: 6, fontFamily: F.regular, fontSize: 13, color: C.ink }}>{n}</Text>)}
                       {res.meta.loops.map((l, i) => {
-                        const tone = l.repeat.label === "seamless" ? "#1E8A4C" : l.repeat.label === "close" ? "#B7791F" : C.danger;
-                        const badge = l.repeat.label === "seamless" ? "Repeats naturally" : l.repeat.label === "close" ? "Nearly repeats" :
-                          l.repeat.label === "changes" ? "Music changes at the loop point" : "Repeat not checked";
+                        const k = `loop${i}`;
+                        const dot = l.status.label === "good" ? "#1E8A4C" : l.status.label === "check" ? "#B7791F" : C.danger;
                         return (
-                          <View key={i} style={{ marginTop: 14, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: C.line, gap: 8 }}>
-                            <Text style={{ fontFamily: F.bold, fontSize: 17, color: C.ink }}>{l.name}</Text>
-                            <Text style={{ fontFamily: F.regular, fontSize: 14, color: C.ink }}>
-                              {l.steady ? `${l.bpm} BPM` : `About ${Math.round(l.bpm)} BPM (the band moves)`}   {l.bars} bars{l.time_signature ? `   ${l.time_signature}` : ""}   {mmss(l.start)} to {mmss(l.end)}
-                            </Text>
-                            <Text style={{ fontFamily: F.semibold, fontSize: 13, color: tone }}>{badge}</Text>
-                            <Text style={{ fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>{l.repeat.text}</Text>
-                            {l.drums_quality?.text ? <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted }}>Drums: {l.drums_quality.text}</Text> : null}
-                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
-                              {(["backing", "drums"] as const).filter((m) => l.urls[m]).map((m) => {
-                                const k = `loop${i}${m}`;
-                                const label = m === "backing" ? "Backing" : "Drums";
-                                return (
-                                  <View key={m} style={{ flexDirection: "row", gap: 6 }}>
-                                    <Pressable onPress={() => (playKey(k) ? pv.stop() : pv.play(k, l.urls[m]))} accessibilityRole="button"
-                                      accessibilityLabel={`${playKey(k) ? "Stop" : "Play"} ${l.name} ${label} on repeat`}
-                                      style={{ height: 40, paddingHorizontal: 14, borderRadius: 12, backgroundColor: playKey(k) ? C.blue : C.chip,
-                                        flexDirection: "row", alignItems: "center", gap: 6 }}>
-                                      {playKey(k) ? <PauseIcon color="#fff" size={14} /> : <PlayIcon color={C.ink} size={14} />}
-                                      <Text style={{ fontFamily: F.semibold, fontSize: 13, color: playKey(k) ? "#fff" : C.ink }}>{label}</Text>
-                                    </Pressable>
-                                    <Pressable onPress={() => download(l.urls[m], l.file_names[m])} accessibilityRole="button"
-                                      accessibilityLabel={`Download ${l.name} ${label}`}
-                                      style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: C.chip, alignItems: "center", justifyContent: "center" }}>
-                                      <DownloadIcon color={C.ink} size={16} />
-                                    </Pressable>
-                                  </View>
-                                );
-                              })}
+                          <View key={i} style={{ marginTop: 12, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: C.line, gap: 6 }}>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                              <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text style={{ fontFamily: F.bold, fontSize: 17, color: C.ink }}>{l.name}</Text>
+                                <Text style={{ fontFamily: F.regular, fontSize: 14, color: C.muted }}>
+                                  {l.steady ? `${l.bpm} BPM` : `About ${Math.round(l.bpm)} BPM`}   {l.bars} bars{l.time_signature ? `   ${l.time_signature}` : ""}
+                                </Text>
+                              </View>
+                              <Pressable onPress={() => (playKey(k) ? pv.stop() : pv.play(k, l.urls.loop))} accessibilityRole="button"
+                                accessibilityLabel={`${playKey(k) ? "Stop" : "Play"} the ${l.name} loop`}
+                                style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: playKey(k) ? C.blue : C.chip, alignItems: "center", justifyContent: "center" }}>
+                                {playKey(k) ? <PauseIcon color="#fff" size={18} /> : <PlayIcon color={C.ink} size={18} />}
+                              </Pressable>
+                              <Pressable onPress={() => download(l.urls.loop, l.file_names.loop)} accessibilityRole="button"
+                                accessibilityLabel={`Download the ${l.name} loop`}
+                                style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: C.chip, alignItems: "center", justifyContent: "center" }}>
+                                <DownloadIcon color={C.ink} size={18} />
+                              </Pressable>
                             </View>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: dot }} />
+                              <Text style={{ fontFamily: F.semibold, fontSize: 13, color: dot }}>{l.status.title}</Text>
+                            </View>
+                            {l.status.label !== "good" ? <Text style={{ fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>{l.status.text}</Text> : null}
                           </View>
                         );
                       })}
+                      <Text style={{ marginTop: 12, fontFamily: F.regular, fontSize: 12, color: C.muted }}>
+                        {res.meta.sample_rate / 1000} kHz, {res.meta.bit_depth}-bit WAV. The ZIP adds a tempo sheet and a short guide for Ableton Live. Links last 6 hours.
+                      </Text>
                     </View>
                   ) : null}
                 </>

@@ -1,11 +1,9 @@
 """Live loops: a song's sections as backing loops a musician can play in Ableton Live.
 
 Everything comes from what processing already made: the separated parts (no separation is run
-again) and the song's beats, bars and sections. Two kinds of loop:
-
-  backing  the instrumental (the song without its vocals). Optionally without the drums (for a
-           live drummer) and optionally with the backing singers (when lead/backing were split).
-  drums    the drums and percussion part.
+again) and the song's beats, bars and sections. A loop is the song's own drum and percussion part
+for that section, exactly as played, with the rest of the band's leak taken out (a keyboard, guitar
+or voice heard faintly in the drums), measured against the band's own separated parts.
 
 A loop always starts and ends on a bar line, refined to the nearest drum hit, so its length is a
 whole number of bars and its tempo is exact. The loop's last 10 ms are crossfaded into the sound
@@ -31,7 +29,7 @@ SEAM = 0.010                 # seconds crossfaded at the loop point
 SNAP = 0.030                 # bar lines move at most this far to land on the actual hit
 RATES = (44100, 48000)
 BITS = (16, 24)
-MODES = ("backing", "drums")
+MODES = ("loop",)
 
 
 # ------------------------------------------------------------------ bars, tempo, time signature
@@ -111,7 +109,9 @@ def bar_features(backing, drums, bar_times):
     grid). Used to compare bars: does the song repeat here?"""
     b22, d22 = _mono22(backing), _mono22(drums)
     C, cstep = _chroma(b22)
-    F, fstep = _flux(d22, hop=128)
+    # the groove is in the kick, snare and percussion: compare their hits, below the hi-hats
+    low = np.convolve(d22, np.ones(9) / 9, "same")          # ~2.4 kHz low-pass at 22.05 kHz
+    F, fstep = _flux(low, hop=128)
     out = []
     for a, b in zip(bar_times[:-1], bar_times[1:]):
         ca, cb = int(a / cstep), max(int(a / cstep) + 1, int(b / cstep))
@@ -170,15 +170,18 @@ def seam_score(inst, drums, start, end, nbars):
     return {"harmony": round(h, 3), "rhythm": round(r, 3)}
 
 
-def repeat_label(score):
+def repeat_label(score, consistency=None):
     """score: {harmony, rhythm} from seam_score. Measured on a steady gospel song: loops cut on the
     bar average rhythm 0.52 (0.29 to 0.77), half a bar off 0.09; harmony repeats in a vamp anyway."""
     if score is None:
         return "unknown", "The song ends here, so it can't be checked whether the music repeats."
     h, r = score["harmony"], score["rhythm"]
-    if r >= 0.45 and h >= 0.75:
+    # as alike at the join as the loop's own bars are to each other (a busy live groove is never
+    # identical bar to bar, so its own steadiness is the yardstick)
+    c = consistency if consistency is not None else 0.6
+    if r >= 0.45 and r >= c - 0.15 and h >= 0.75:
         return "seamless", "The music repeats here: the loop plays on naturally."
-    if r >= 0.25 and h >= 0.6:
+    if r >= 0.25 and r >= c - 0.3 and h >= 0.6:
         return "close", "Close to repeating: the bar after this loop is a little different. Check it by ear."
     return "changes", ("The music changes after this point, so this doesn't repeat naturally. It is cut "
                        "on the bar lines and joins without a click, but the jump back will be heard.")
@@ -262,6 +265,30 @@ def fit_start(onset, step, t0, beat, n_beats, reach=0.15):
     return best_t
 
 
+def refine_tempo(pmono, start, beat, n_beats):
+    """The beat length from the hits themselves: where each beat's hit begins (to the sample, see
+    attack), then a straight line through those times; a player's few ms either way averages out.
+    Hits more than 15 ms off the line (a flam, a missed beat) are left out of the fit."""
+    k, t = [], []
+    for i in range(1, n_beats + 1):
+        e = start + i * beat
+        h = attack(pmono, e, reach=0.03)
+        if h != e:
+            k.append(i)
+            t.append(h)
+    if len(k) < max(4, n_beats // 3):
+        return beat
+    k, t = np.array(k, float), np.array(t)
+    for _ in range(2):
+        slope, icpt = np.polyfit(k, t, 1)
+        ok = np.abs(t - (k * slope + icpt)) < 0.015
+        if ok.sum() < 4:
+            break
+        k, t = k[ok], t[ok]
+    slope, icpt = np.polyfit(np.concatenate([[0.0], k]), np.concatenate([[start], t]), 1)
+    return float(slope) if abs(slope / beat - 1) < 0.01 else beat
+
+
 def tempo_spread(onset, step, a, b, near_bpm, bpb):
     """Tempo in 8 s windows across a..b: [lowest, highest] BPM, or None for a short loop."""
     if b - a < 12:
@@ -283,7 +310,56 @@ def grid_fit(onset, step, start, beat, n_beats):
     return float(np.median(devs)) if len(devs) >= max(4, n_beats // 3) else None
 
 
-# ------------------------------------------------------------------ cutting and joining
+# ------------------------------------------------------------------ the loop alone
+def _stft(y, n=2048, hop=512):
+    w = np.hanning(n + 1)[:-1].astype(np.float32)
+    pad = np.pad(y, (n // 2, n // 2 + n))
+    frames = np.lib.stride_tricks.sliding_window_view(pad, n)[::hop]
+    return np.fft.rfft(frames * w, axis=1).T, w           # (bins, frames)
+
+
+def _istft(X, w, length, n=2048, hop=512):
+    frames = np.fft.irfft(X.T, n=n, axis=1) * w
+    out = np.zeros(hop * (frames.shape[0] - 1) + n)
+    norm = np.zeros_like(out)
+    for i, f in enumerate(frames):
+        out[i * hop:i * hop + n] += f
+        norm[i * hop:i * hop + n] += w ** 2
+    out /= np.maximum(norm, 1e-8)
+    return out[n // 2:n // 2 + length]
+
+
+class Pulse:
+    """The drum part's hits, for comparing stretches of the beat quickly (where the hits fall)."""
+    def __init__(self, drums):
+        self.flux, self.step = _flux(_mono22(drums), hop=128)
+
+    def pattern(self, t, length, steps):
+        g = t + length * np.arange(steps) / steps
+        r = np.log1p(self.flux[np.clip((g / self.step).astype(int), 0, len(self.flux) - 1)])
+        r = np.convolve(r, [0.25, 0.5, 0.25], "same")
+        r = r - r.mean()
+        return r / (np.linalg.norm(r) + 1e-9)
+
+
+def no_leak(y, rest, n_fft=4096, strength=0.5):
+    """Take out the band leaking into the drum part. `rest` is everything else the song plays at
+    the same moments (keys, guitar, bass, voices), from their own separated parts. A leak is a faint
+    copy of them at the same time and pitch: where the drum part is only a shadow of `rest`, it is
+    removed (gain D^2 / (D^2 + (s*R)^2): a copy 20 dB down loses ~26 dB more); where the drums are
+    really playing, even under a loud keyboard, they stay. A conga or talking drum is kept unless
+    the band is far louder on that very pitch at that very moment."""
+    hop = n_fft // 4
+    out = np.zeros_like(y)
+    for ch in range(y.shape[0]):
+        X, w = _stft(y[ch].astype(np.float64), n_fft, hop)
+        R, _ = _stft(rest[min(ch, rest.shape[0] - 1)].astype(np.float64), n_fft, hop)
+        D2, R2 = np.abs(X) ** 2, (strength * np.abs(R)) ** 2
+        mask = D2 / (D2 + R2 + 1e-12)
+        out[ch] = _istft(X * mask, w, y.shape[1], n_fft, hop)
+    return out
+
+
 def attack(pulse, t, reach=0.02):
     """The exact sample where the hit near t begins: the last moment before its peak where the
     sound is still below a tenth of that peak (0.5 ms envelope). Cutting here keeps the whole hit."""
@@ -388,106 +464,140 @@ def plan_sections(report, sections):
     return grid, out
 
 
+def loop_status(consistency, repeat):
+    """One plain line for the musician."""
+    if consistency < 0.4:
+        return {"label": "none", "title": "No steady beat in this part",
+                "text": "The drums change from bar to bar here (fills, or they come and go), so this "
+                        "won't loop evenly. Choose a part where the groove settles."}
+    if repeat == "seamless" and consistency >= 0.55:
+        return {"label": "good", "title": "Clean loop, repeats smoothly",
+                "text": "The song's own beat for this part, with nothing else in it."}
+    return {"label": "check", "title": "Clean loop, check the join by ear",
+            "text": "The song's own beat with nothing else in it, but the bars don't repeat exactly "
+                    "the same here, so listen to the join before using it live."}
+
+
+def beat_consistency(drums, start, bar, nbars):
+    """How alike the loop's bars are: each bar's hits (below the hi-hats, as bar_features hears
+    them) against the bar 1 and 2 bars later, the better of the two (a beat may take 2 bars to
+    come round). 1 = the same beat throughout."""
+    if nbars < 2:
+        return 1.0
+    times = [start + i * bar for i in range(nbars + 1)]
+    a0 = max(0, int((start - 1) * SR))
+    seg = drums[:, a0:int((times[-1] + 0.5) * SR)]
+    f = bar_features(seg, seg, [t - a0 / SR for t in times])
+    best = None
+    for p in (1, 2):
+        if nbars - p < 1:
+            continue
+        v = float(np.mean([np.dot(f[i][1], f[i + p][1]) for i in range(nbars - p)]))
+        best = v if best is None else max(best, v)
+    return round(best, 3)
+
+
 def make_live_loops(out_dir, files, report, request, dest):
-    """Cut the requested sections into loops. request: {sections: [...], modes: ["backing",
-    "drums"], drums_in_backing: bool, backing_vocals: bool, rate: 44100|48000, bits: 16|24}.
-    Writes WAVs, metadata and one ZIP under `dest`; returns the description of every loop."""
+    """The song's own beat loop for each requested section, alone, ready for Ableton Live.
+    request: {sections: [{name, start, end, length: "whole" | bars}], rate: 44100|48000,
+    bits: 16|24}. The loop is the drum part as played, with the band's leak taken out (no_leak).
+    Writes WAVs, metadata and one ZIP under `dest`; returns what was made."""
     out_dir, dest = Path(out_dir), Path(dest)
-    modes = [m for m in request.get("modes", MODES) if m in MODES] or list(MODES)
     rate = int(request.get("rate", 44100)) if int(request.get("rate", 44100)) in RATES else 44100
     bits = int(request.get("bits", 24)) if int(request.get("bits", 24)) in BITS else 24
     inst, drums = _load(out_dir, files, "instrumental"), _load(out_dir, files, "drums")
+    if drums is None or float(np.sqrt(np.mean(drums ** 2))) < 1e-3:
+        raise ValueError("This song has no drums or percussion, so there's no beat loop to take out.")
     if inst is None:
-        raise ValueError("This song has no instrumental part to cut loops from.")
-    if drums is None:
-        drums = np.zeros_like(inst)
+        inst = drums
     n = min(inst.shape[1], drums.shape[1])
     inst, drums = inst[:, :n], drums[:, :n]
-    backing = inst.copy()
-    notes = []
-    if not request.get("drums_in_backing", True):
-        backing = backing - drums
-    if request.get("backing_vocals"):
-        bv = _load(out_dir, files, "backing")
-        if bv is not None:
-            backing[:, :min(n, bv.shape[1])] += bv[:, :n]
-        else:
-            notes.append("Backing singers weren't split from the lead in this song, so the backing has no vocals.")
-    sources = {"backing": backing, "drums": drums}
 
     grid, plan = plan_sections(report, request.get("sections") or [])
     feats = bar_features(inst, drums, grid)
-    pulse = drums if float(np.sqrt(np.mean(drums ** 2))) > 1e-3 else inst       # no drums: the band's hits
-    on, step = _flux(_mono22(pulse), hop=256)
-    pmono = pulse.mean(0)
+    on, step = _flux(_mono22(drums), hop=256)
+    pmono = drums.mean(0)
+    pulse = Pulse(drums)
+    # everything the song plays besides the drums, from its own separated parts (for leak removal)
+    rest = inst - drums
+    voc = _load(out_dir, files, "vocals")
+    if voc is not None:
+        rest[:, :min(n, voc.shape[1])] += voc[:, :n]
     bpb = 2 if report.get("meter") == 2 else int(report.get("meter") or 4)
     song_bpm = float(report.get("bpm") or 0) or 100.0
     song = _clean(report.get("title") or request.get("title") or "Song", "Song")
     root = f"{song} Live Loops"
-    folders = {"backing": "Full_Backings", "drums": "Drum_Percussion"}
     loops = []
     for k, sec in enumerate(plan):
         first, last = sec["first"], sec["last"]
         if sec["length"] != "whole":
             want = max(1, int(sec["length"]))
-            if last - first > want:
-                win = best_window(feats, first, last, want)
-                first = win[0] if win else first
-                last = first + want
-        score = loop_score(feats, first, last)
+            if last - first > want:            # the steadiest stretch of the part, that also joins well
+                best = None
+                for i in range(first, last - want + 1):
+                    c = beat_consistency(drums, grid[i], (grid[i + want] - grid[i]) / want, want)
+                    j = loop_score(feats, i, i + want) or 0.0
+                    if best is None or c + 0.5 * j > best[1] + 1e-3:
+                        best = (i, c + 0.5 * j)
+                first = best[0]
+            last = min(first + want, len(grid) - 1)
         start = max(0.0, snap(grid[first], on, step))
-        # length from the drums' own tempo here, not from bar lines (a beat tracker's bar lines can
-        # wobble by tens of ms): a whole number of bars at the measured tempo, ending on the hit
         tempo_here = local_tempo(on, step, grid[first], grid[last], song_bpm, bpb)
         nominal = grid[last] - grid[first]
         if tempo_here:
             bar_len = 60 * bpb / tempo_here
             nbars = max(1, int(round(nominal / bar_len)))
             start = fit_start(on, step, start, bar_len / bpb, nbars * bpb)
-            end = start + nbars * bar_len
-            end = snap(end, on, step, 0.02) if end < grid[-1] - 0.05 else end
-            # to the sample: both ends where their hits begin, so the length is exactly the bars
+            # the start where its first hit begins; the end exactly whole bars later at the measured
+            # tempo (a player's last hit may land a few ms off, a loop for Ableton must not)
             s2 = attack(pmono, start)
-            e2 = attack(pmono, end) if end < grid[-1] - 0.05 else end + (s2 - start)
-            if abs((e2 - s2) - nbars * bar_len) < 0.02:
-                start, end = s2, e2
+            if abs(s2 - start) < 0.02:
+                start = s2
+            bar_len = bpb * refine_tempo(pmono, start, bar_len / bpb, nbars * bpb)
+            end = start + nbars * bar_len
         else:
-            nbars, end = last - first, (snap(grid[last], on, step) if last < len(grid) - 1 else grid[last])
-        end = min(end, inst.shape[1] / SR)
+            nbars = last - first
+            end = snap(grid[last], on, step) if last < len(grid) - 1 else grid[last]
+        end = min(end, n / SR)
+        bar = (end - start) / nbars
+
+        # the drum part of these bars, from a little before the start (for the seam), with the band's
+        # leak taken out
+        pre = min(start, 0.05)
+        a1 = int(round((start - pre) * SR))
+        a2 = min(n, int(round(end * SR)) + int(0.05 * SR))
+        clean = no_leak(drums[:, a1:a2], rest[:, a1:a2])
+        full = np.zeros((drums.shape[0], n), np.float32)
+        full[:, a1:a1 + clean.shape[1]] = clean
+        y = cut_loop(full, start, end)
+        peak = float(np.abs(y).max())
+        gain = (10 ** (-1 / 20)) / peak if peak > 1e-4 else 1.0   # up to -1 dB peak: a level change only
+        y = y * gain
+
         facts = section_facts(report, start, end)
         facts["bars"] = nbars
         facts["start_sample"], facts["end_sample"] = int(round(start * SR)), int(round(end * SR))
-        # the file's own tempo: its beats over its exact length. Exact for warping in Ableton; when
-        # the band speeds up or slows down inside the loop it is the average, and "steady" says so
         facts["bpm"] = round(60 * bpb * nbars / (end - start), 2)
-        score = seam_score(inst, drums, start, end, nbars)
         dev = grid_fit(on, step, start, (end - start) / (nbars * bpb), nbars * bpb)
         spread = tempo_spread(on, step, start, end, song_bpm, bpb)
         facts["bpm_range"] = spread
         facts["steady"] = dev is not None and dev < 0.02 and (spread is None or spread[1] / spread[0] < 1.025)
         facts["grid_ms"] = round(dev * 1000, 1) if dev is not None else None
-        rl, rtext = repeat_label(score)
-        base = f"{k + 1:02d} {sec['name']}"
+        score = seam_score(drums, drums, start, end, nbars)    # the beat against what it really plays next
+        consistency = beat_consistency(drums, start, bar, nbars)
+        rl, rtext = repeat_label(score, consistency)
         tempo = f"{facts['bpm']:g} BPM" if facts["steady"] else f"about {facts['bpm']:.0f} BPM"
-        entry = {"name": sec["name"], **facts, "bar_from": first + 1, "bar_to": last,
-                 "repeat": {"score": score, "label": rl, "text": rtext}, "files": {}}
-        for m in modes:
-            y = cut_loop(sources[m], start, end)
-            suffix = "" if m == "backing" else " Drums"
-            fname = f"{base}{suffix} - {tempo} - {facts['bars']} bars.wav"
-            rel = Path(root) / folders[m] / fname
-            write_wav(dest / rel, y, rate, bits)
-            entry["files"][m] = str(rel)
-            if m == "drums":
-                share = drum_purity(drums, start, end)
-                pl, pt = purity_label(share)
-                entry["drums_quality"] = {"tonal_share": share, "label": pl, "text": pt}
-        loops.append(entry)
+        fname = f"{k + 1:02d} {sec['name']} loop - {tempo} - {nbars} bars.wav"
+        rel = Path(root) / "Loops" / fname
+        write_wav(dest / rel, y, rate, bits)
+        loops.append({"name": sec["name"], **facts, "bar_from": first + 1, "bar_to": last,
+                      "gain_db": round(20 * float(np.log10(gain)), 1),
+                      "repeat": {"score": score, "label": rl, "text": rtext},
+                      "consistency": consistency,
+                      "status": loop_status(consistency, rl), "files": {"loop": str(rel)}})
 
-    meta = {"song": song, "sample_rate": rate, "bit_depth": bits, "modes": modes,
-            "drums_in_backing": bool(request.get("drums_in_backing", True)),
-            "backing_vocals": bool(request.get("backing_vocals")),
-            "song_tempo_steady": bool(report.get("steady_tempo")), "notes": notes, "loops": loops}
+    meta = {"song": song, "sample_rate": rate, "bit_depth": bits,
+            "song_tempo_steady": bool(report.get("steady_tempo")), "notes": [], "loops": loops}
     md = dest / root / "Metadata"
     md.mkdir(parents=True, exist_ok=True)
     (md / "section_information.json").write_text(json.dumps(meta, indent=2))
@@ -500,7 +610,7 @@ def make_live_loops(out_dir, files, report, request, dest):
     (md / "tempo.txt").write_text("\n".join(lines) + "\n")
     (dest / root / "Using these loops in Ableton Live.txt").write_text(ABLETON_GUIDE)
     zpath = dest / f"{root}.zip"
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED) as z:     # WAVs don't compress: just pack
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED) as z:
         for p in sorted((dest / root).rglob("*")):
             if p.is_file():
                 z.write(p, str(p.relative_to(dest)))
@@ -520,9 +630,6 @@ file name was measured from that loop's own beats.
 5. Loops named "about ... BPM" come from a part of the song where the band speeds up or slows
    down; the number is their average. Warp them by hand (a marker on each bar's first beat), or
    turn Warp off and play them as recorded at that tempo.
-
-The backing and drum files of the same section are the same length, so they stay together when
-launched side by side.
 
 No Ableton project file is included: these are standard WAV files that any player or DAW opens.
 """

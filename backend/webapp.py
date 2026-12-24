@@ -651,15 +651,10 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             if length not in ("whole", 2, 4, 8, 16):
                 raise HTTPException(400, "Loop length must be the whole section, or 2, 4, 8 or 16 bars.")
             clean.append({"name": str(s.get("name") or "Section")[:40], "start": round(a, 3), "end": round(b, 3), "length": length})
-        modes = [m for m in (body.get("modes") or []) if m in LL.MODES]
-        if not modes:
-            raise HTTPException(400, "Choose the full backing, the drums, or both.")
         rate, bits = body.get("rate", 44100), body.get("bits", 24)
         if rate not in LL.RATES or bits not in LL.BITS:
             raise HTTPException(400, "Choose 44.1 or 48 kHz, 16 or 24-bit.")
-        return {"sections": clean, "modes": sorted(set(modes)), "rate": rate, "bits": bits,
-                "drums_in_backing": bool(body.get("drums_in_backing", True)),
-                "backing_vocals": bool(body.get("backing_vocals", False))}
+        return {"sections": clean, "rate": rate, "bits": bits}
 
     def loops_public(job_id, lid, rec):
         out = public_task(rec)
