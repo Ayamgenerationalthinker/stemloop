@@ -34,6 +34,8 @@ def download_models():
     Separator(model_file_dir=MODEL_DIR).load_model(model_filename="model_bs_roformer_ep_317_sdr_12.9755.ckpt")
     # lead and backing vocals (same name as backend/render.py KARAOKE_MODEL)
     Separator(model_file_dir=MODEL_DIR).load_model(model_filename="mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt")
+    # the drum kit apart from the percussion loop, for live loops (same name as render.DRUMSEP_MODEL)
+    Separator(model_file_dir=MODEL_DIR).load_model(model_filename="MDX23C-DrumSep-aufr33-jarredou.ckpt")
     from beat_this.inference import File2Beats
     File2Beats(checkpoint_path="final0", device="cpu", dbn=False)
 
@@ -200,7 +202,7 @@ def render_task(kind: str, job_id: str, params: dict):
     return run_render(DATA, jobs, kind, job_id, params, commit=volume.commit, reload=volume.reload)
 
 
-# Lead and backing vocals: a big model, quick on a GPU (on CPU it takes many minutes, so it gets a big machine)
+# Lead and backing vocals, and the drum kit split off for live loops: big models, quick on a GPU (on CPU it takes many minutes, so it gets a big machine)
 @app.function(image=gpu_image, gpu=GPU, cpu=4.0 if GPU else 8.0, memory=16384, volumes={DATA: volume}, timeout=60 * 60,
               max_containers=4)
 def voices_task(kind: str, job_id: str, params: dict):
@@ -219,7 +221,7 @@ def web():
     return create_app(DATA, jobs, spawn=lambda job_id: process_job.spawn(job_id),
                       reload=volume.reload, commit=volume.commit, site_dir=SITE,
                       accounts=Accounts(account_store()), paystack=_paystack(), webhook_secret="" if wh == "none" else wh,
-                      spawn_render=lambda kind, job_id, params: (voices_task if kind == "voices" else render_task).spawn(kind, job_id, params))
+                      spawn_render=lambda kind, job_id, params: (voices_task if kind in ("voices", "liveloops") else render_task).spawn(kind, job_id, params))
 
 
 @app.function(image=web_image, volumes={DATA: volume}, schedule=modal.Cron("17 3 * * *"))

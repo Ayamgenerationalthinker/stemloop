@@ -65,6 +65,12 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
             result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
         elif kind == "liveloops":
             from pipeline.liveloops import make_live_loops
+            if "stem_percussion" not in files:         # first loops for this song: split the drum kit off
+                made = render.render_percussion(out, files)
+                job = dict(store[job_id])
+                job["report"] = {**job["report"], "files": {**job["report"]["files"], **made}}
+                store[job_id] = job
+                files = job["report"]["files"]
             report = {**job["report"], "title": Path(job.get("filename", "song")).stem}
             dest = out / "liveloops" / params["lid"]
             meta = make_live_loops(out, files, report, params["request"], dest)

@@ -24,7 +24,11 @@ from pathlib import Path
 import numpy as np
 
 PARTS = ("vocals", "lead", "backing", "drums", "bass", "guitar", "piano", "other")   # what the mixer can play
-VOICES = ("vocals", "lead", "backing")                # formants kept: the singer still sounds like the singer
+VOICES = ("vocals", "lead", "backing")
+# Formants are kept on every part that changes key, not only the vocals: the singer keeps their own
+# voice, any voice that leaked into the keys or bass does not turn into a chipmunk, and instruments
+# keep their tone (measured on Judikay at +6: the lead voice envelope moves 1.1 dB instead of 3.0 dB).
+KEEP_FORMANTS = True
 UNPITCHED = ("drums",)                                # no key: never shifted, only stretched for speed
 MIN_SPEED, MAX_SPEED = 0.5, 1.5
 PLAY_KBPS = 128
@@ -173,7 +177,7 @@ def render_pitch(out_dir, files, n):
         if part == "vocals" and split:      # the app plays lead + backing instead: don't shift twice
             continue
         x, sr = sf.read(str(src), dtype="float32", always_2d=True)
-        todo[part] = (x.T, part in VOICES)
+        todo[part] = (x.T, KEEP_FORMANTS or part in VOICES)
     if todo and n:
         shifted = shift_parts(todo, n, sr)
 
@@ -228,6 +232,45 @@ def render_voices(out_dir, files, separate=None):
         made[f"stem_{part}_mp3"] = f"stems/{part}.mp3"
         made[f"stem_{part}_play"] = f"stems/{part}.m4a"
     return made
+
+
+DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"     # kick, snare, toms, hh, ride, crash
+
+
+def render_percussion(out_dir, files, separate=None):
+    """The song's percussion loop sounds (bells, cowbells, shakers) without the drum kit, for live
+    loops: the drum part split by a drum model, then liveloops.percussion_from_kit. Made once per
+    song and kept. `separate(drums (channels, samples), sr) -> {piece: audio}` is swappable in tests."""
+    import soundfile as sf
+    from pipeline.liveloops import percussion_from_kit
+    out_dir = Path(out_dir)
+    dest = out_dir / "stems" / "percussion.flac"
+    if not dest.is_file():
+        src = _source(out_dir, files, "drums")
+        if not src:
+            raise ValueError("This song has no drums or percussion, so there's no beat loop to take out.")
+        x, sr = sf.read(str(src), dtype="float32", always_2d=True)
+        parts = (separate or _drumsep)(x.T, sr)
+        perc = percussion_from_kit(parts)
+        with tempfile.TemporaryDirectory() as tmp:
+            w = Path(tmp) / "p.wav"
+            sf.write(str(w), perc.T, sr, subtype="FLOAT")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(w), "-c:a", "flac", "-sample_fmt", "s32", str(dest)], check=True)
+    play = out_dir / "stems" / "percussion.m4a"
+    if not play.is_file():
+        _play(dest, play)
+    return {"stem_percussion": "stems/percussion.flac", "stem_percussion_play": "stems/percussion.m4a"}
+
+
+def _drumsep(x, sr):
+    from pipeline.separate import uvr_separate
+    out = uvr_separate(x, sr, DRUMSEP_MODEL, "drumsep", model_dir=os.environ.get("STEMLOOP_MODEL_DIR", "/models"))
+    parts = {}
+    for name, y in out.items():
+        for piece in ("kick", "snare", "toms", "hh", "ride", "crash"):
+            if f"({piece})" in name:
+                parts[piece] = y
+    return parts
 
 
 def _karaoke(wav, folder):
@@ -295,7 +338,7 @@ def render_export(out_dir, files, gains, semitones, speed, title="mix"):
         if abs(speed - 1) < 1e-6 and ready.is_file():
             return part, g, ready
         dest = work / f"{part}.flac"
-        stretch(src, dest, semitones=semis, speed=speed, voice=part in VOICES)
+        stretch(src, dest, semitones=semis, speed=speed, voice=KEEP_FORMANTS or part in VOICES)
         return part, g, dest
 
     try:

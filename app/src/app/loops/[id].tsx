@@ -173,7 +173,8 @@ export default function LiveLoops() {
 
   const playKey = (k: string) => pv.playing === k;
   const previewSection = (s: Sec, i: number) => {
-    const src = job?.urls?.stem_drums_play;
+    // the percussion alone once a loop has been made for this song; before that, the song itself
+    const src = job?.urls?.stem_percussion_play || job?.urls?.stem_instrumental_play;
     if (!src) return;
     const k = `sec${i}`;
     if (playKey(k)) pv.stop();
@@ -201,7 +202,7 @@ export default function LiveLoops() {
                 {title}   {Math.round(r.bpm)} BPM   {r.time_signature}
               </Text>
               <Text style={{ marginTop: 10, fontFamily: F.regular, fontSize: 15, lineHeight: 22, color: C.ink }}>
-                {"Take the beat loop from any part of the song, ready to play in Ableton Live while you play along."}
+                {"Take the song\u2019s percussion loop (the bell, shaker and hits that repeat all through) from any part, with no drums, ready for Ableton Live."}
               </Text>
 
               {basic || !paid ? (
@@ -237,7 +238,7 @@ export default function LiveLoops() {
                         <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted }}>{mmss(s.start)} to {mmss(s.end)}</Text>
                       </View>
                       <Pressable onPress={() => previewSection(s, i)} accessibilityRole="button"
-                        accessibilityLabel={`${playKey(`sec${i}`) ? "Stop" : "Hear"} the beat of ${s.name}`}
+                        accessibilityLabel={`${playKey(`sec${i}`) ? "Stop" : "Hear"} ${s.name}`}
                         style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: playKey(`sec${i}`) ? C.blue : C.chip, alignItems: "center", justifyContent: "center" }}>
                         {playKey(`sec${i}`) ? <PauseIcon color="#fff" size={16} /> : <PlayIcon color={C.ink} size={16} />}
                       </Pressable>
@@ -249,7 +250,7 @@ export default function LiveLoops() {
                     {([2, 4, 8] as const).map((n) => <View key={n}>{chip(length === n, `${n} bars`, () => setLength(n))}</View>)}
                   </View>
                   <Text style={{ marginTop: 8, fontFamily: F.regular, fontSize: 13, color: C.muted }}>
-                    {"Unmix picks the steadiest bars of each part. Each loop is the song\u2019s own beat, with nothing else in it."}
+                    {"Unmix picks the bars where the loop runs most cleanly. No kick, snare, toms or cymbals, and no other instruments."}
                   </Text>
                   <View style={{ marginTop: 14, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                     <Text style={{ fontFamily: F.regular, fontSize: 13, color: C.muted }}>WAV, 24-bit, at</Text>
