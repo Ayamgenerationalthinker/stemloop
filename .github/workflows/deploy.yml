@@ -1,4 +1,4 @@
-name: Deploy StemLoop to Modal
+name: Deploy Dwomsua to Modal
 on:
   push:
     branches: [main]

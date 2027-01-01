@@ -183,7 +183,7 @@ export class Mixer {
       this.order.push(t.key);
     }
     this.timer = setInterval(() => this.tick(), 40);
-    if (Platform.OS === "web" && typeof window !== "undefined") (window as any).__unmixMixer = this; // for automated checks
+    if (Platform.OS === "web" && typeof window !== "undefined") (window as any).__dwomsuaMixer = this; // for automated checks
   }
 
   private master() { return this.voices.get(this.order[0])!; }

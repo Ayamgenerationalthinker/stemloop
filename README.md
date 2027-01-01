@@ -1,27 +1,20 @@
-# Unmix (formerly StemLoop)
+# Dwomsua (formerly Unmix and StemLoop)
 
-Upload a song and get:
+*Dwomsua* is Twi for "learning the song" (*dwom*, song, and *sua*, learn). It's a practice app for
+church and band musicians: upload a song and get
 
-- **Stems:** vocals only, instrumental (everything except the voice), drums, bass, keys and other instruments.
-- **The loop:** the song's own percussion loop (shakers, hand drums, bells, programmed loop sounds), taken out of the recording, with **no kick, no snare, no cymbal crashes** and no voice or instruments. It plays for the full length of the song, with or without a click.
-- **Click:** a click track for the whole song, on the song's own bars.
+- **Every part:** vocals (and lead and backing vocals apart), drums, bass, keys, guitar and piano when they're there, and the instrumental.
+- **Practice tools:** chords in time, key change through all 12 keys (the singer keeps their own voice), speed, section loops, click and count-in.
+- **Charts and downloads:** printable chord charts, your own mix as one file, or every part in a zip.
 
-## How the loop is made
-
-1. Separate the song into vocals, drums, bass and other. On a GPU, the BS-RoFormer model removes the voice first, and Demucs `htdemucs_ft` then separates the instrumental. On CPUs, `htdemucs_ft` runs on the whole song.
-2. Split the drum stem into kick, snare, toms, hi-hat, ride and crash (MDX23C DrumSep).
-3. The loop is toms + hi-hat + ride. Shakers and hats land in the hi-hat part, hand drums in toms, and bells in ride.
-4. Clean the loop (`pipeline/loopclean.py`):
-   - A spectral mask removes anything that matches the other separated parts: voice, bass, keys, kick, snare and crash.
-   - A gate silences the remaining haze between hits.
-   - On "Woye Ohen", the level between hits dropped from -42 dB to -92 dB, which is silence.
+Live loops (the song's percussion loop for Ableton) is being built as a separate project; its code is on the `live-loops` branch.
 
 ## Parts
 
 | Folder | What it is |
 |---|---|
 | `app/` | The app: React Native (Expo SDK 58, Expo Router), for Android, iPhone and the web |
-| `pipeline/` | Audio engine: separation, loop extraction and cleaning, tempo and bars, click |
+| `pipeline/` | Audio engine: separation, tempo and bars, chords, key, click |
 | `backend/webapp.py` | Upload, status and download API (FastAPI). It also serves the web version of the app |
 | `backend/modal_app.py` | Modal: the web app, the processing worker (GPU or CPU) and a daily 7-day cleanup |
 | `tests/` | Synthetic songs with known answers, pipeline, cleaning and API tests, and a local dev server |
@@ -64,18 +57,18 @@ python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
   `PASS_SONG_CAP`=150 songs a month. A song that fails is given back.
 - Payments go through Paystack (mobile money and card). To switch them on, add these GitHub
   repository secrets, then re-run the deploy:
-  - `PAYSTACK_SECRET_KEY` (from Paystack: Settings → API Keys & Webhooks; start with the test key)
-  - `PAYSTACK_WEBHOOK_SECRET` (optional, the webhook signing secret)
+  - `PAYSTACK_SECRET_KEY` (Paystack dashboard: Settings, then API Keys & Webhooks; start with the test key `sk_test_…`)
+  - `PAYSTACK_WEBHOOK_SECRET` (the webhook signing secret `whsec_…`, same page; recommended)
   - In Paystack set the webhook URL to `https://<your site>/api/pay/webhook`.
+  - Full steps: `PAYSTACK_SETUP.md`.
   Without a key the site works and shows "Payments open soon".
-- The loop is switched off for now (`STEMLOOP_LOOP=1` turns it back on), so songs process faster.
 
 ## Results page (the practice player)
 
 - Chords in time with the song (major/minor), with a "coming up" chord; tap a chord to jump there.
 - Speed 0.5x to 1.5x without changing the pitch (on the device), with the BPM updated.
 - Key change -6 to +6 semitones: every part is re-rendered on the server with ffmpeg's Rubber Band
-  (vocals keep their natural tone), once per key, then it's instant. Chords and the key follow.
+  (every part keeps its natural tone, so the singer still sounds like the singer), once per key, then it's instant. Chords and the key follow.
 - Count-in of 1 or 2 bars before playback, at the song's tempo and the chosen speed.
 - Download your mix: one MP3 of the parts and volumes you set, in your key and speed.
 - Instrument icons for every part; space bar plays and pauses on computers.

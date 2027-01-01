@@ -234,45 +234,6 @@ def render_voices(out_dir, files, separate=None):
     return made
 
 
-DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"     # kick, snare, toms, hh, ride, crash
-
-
-def render_percussion(out_dir, files, separate=None):
-    """The song's percussion loop sounds (bells, cowbells, shakers) without the drum kit, for live
-    loops: the drum part split by a drum model, then liveloops.percussion_from_kit. Made once per
-    song and kept. `separate(drums (channels, samples), sr) -> {piece: audio}` is swappable in tests."""
-    import soundfile as sf
-    from pipeline.liveloops import percussion_from_kit
-    out_dir = Path(out_dir)
-    dest = out_dir / "stems" / "percussion.flac"
-    if not dest.is_file():
-        src = _source(out_dir, files, "drums")
-        if not src:
-            raise ValueError("This song has no drums or percussion, so there's no beat loop to take out.")
-        x, sr = sf.read(str(src), dtype="float32", always_2d=True)
-        parts = (separate or _drumsep)(x.T, sr)
-        perc = percussion_from_kit(parts)
-        with tempfile.TemporaryDirectory() as tmp:
-            w = Path(tmp) / "p.wav"
-            sf.write(str(w), perc.T, sr, subtype="FLOAT")
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(w), "-c:a", "flac", "-sample_fmt", "s32", str(dest)], check=True)
-    play = out_dir / "stems" / "percussion.m4a"
-    if not play.is_file():
-        _play(dest, play)
-    return {"stem_percussion": "stems/percussion.flac", "stem_percussion_play": "stems/percussion.m4a"}
-
-
-def _drumsep(x, sr):
-    from pipeline.separate import uvr_separate
-    out = uvr_separate(x, sr, DRUMSEP_MODEL, "drumsep", model_dir=os.environ.get("STEMLOOP_MODEL_DIR", "/models"))
-    parts = {}
-    for name, y in out.items():
-        for piece in ("kick", "snare", "toms", "hh", "ride", "crash"):
-            if f"({piece})" in name:
-                parts[piece] = y
-    return parts
-
-
 def _karaoke(wav, folder):
     """Lead vocals = the karaoke model's "vocals"; backing = everything else in the vocals, so the
     two always add back up to the original vocals (at the right level: see uvr_separate)."""

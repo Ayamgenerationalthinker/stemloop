@@ -1,4 +1,4 @@
-"""Full job: song in -> stems, the song's own percussion loop (full length), click."""
+"""Full job: song in -> stems, tempo and bars, chords, click."""
 import json
 import os
 import shutil
@@ -15,16 +15,6 @@ from . import rhythm, click
 STEM_NAMES = ("vocals", "instrumental", "drums", "bass", "guitar", "piano", "other")
 
 
-def _loudness_match(x, target_db=-18.0, peak=0.95):
-    """Bring the loop to a usable level (it comes out of separation very quiet)."""
-    r = float(np.sqrt(np.mean(x ** 2)))
-    if r < 1e-6:
-        return x
-    y = x * (10 ** (target_db / 20) / r)
-    pk = float(np.abs(y).max())
-    return (y * (peak / pk) if pk > peak else y).astype(np.float32)
-
-
 def process(song_path, out_dir, stems=None, quality="high", progress=lambda stage, pct: None):
     t_start = time.time()
     timings, mark = {}, [None, t_start]          # seconds per stage, kept in the report (cost per stage)
@@ -38,7 +28,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
             mark[0], mark[1] = stage, now
         outer(stage, pct)
     out = Path(out_dir)
-    for sub in ("stems", "loop", "click"):
+    for sub in ("stems", "click"):
         shutil.rmtree(out / sub, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     warnings, files = [], {}
@@ -56,7 +46,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         from .separate import separate
         progress("separating", 5)
         done = threading.Event()
-        est = duration * (0.15 if quality == "high" else (3.0 if os.environ.get("STEMLOOP_LOOP") == "1" else 1.7))
+        est = duration * (0.15 if quality == "high" else 1.7)
 
         real = {"stage": None, "pct": 5}
 
@@ -154,31 +144,6 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         files["click_song_mp3"] = save_mp3_preview(files["click_song"], "192k")
         files["click_song_play"] = save_stream(files["click_song"], 64)
 
-    # 3. the loop, full song length, with and without click
-    progress("finishing the loop", 88)
-    loop = stems.get("loop")
-    loop_level = 0.0
-    loop_peaks = []
-    if loop is not None:
-        loop_level = float(np.sqrt(np.mean(loop ** 2)))
-        loop = _loudness_match(loop)
-        files["loop"] = save_wav(out / "loop" / "loop.flac", loop)
-        env = np.abs(loop).max(0)
-        bins = np.array_split(env, 48)
-        pk = np.array([float(b.max()) if b.size else 0.0 for b in bins])
-        loop_peaks = [round(float(v), 3) for v in (pk / (pk.max() + 1e-9)) ** 0.6]
-        files["loop_mp3"] = save_mp3_preview(files["loop"], "320k")
-        m = min(loop.shape[1], sc.shape[1])
-        with_click = loop.copy()
-        with_click[:, :m] += 0.5 * sc[:, :m]
-        pk = float(np.abs(with_click).max())
-        if pk > 0.98:
-            with_click *= 0.98 / pk
-        wc = save_wav(out / "loop" / "loop_click.flac", with_click)
-        files["loop_click_mp3"] = save_mp3_preview(wc, "320k")
-        Path(wc).unlink(missing_ok=True)
-    if loop is not None and loop_level < 1e-4:
-        warnings.append("This song has little or no percussion loop, so the loop file is very quiet or empty.")
     if not steady:
         warnings.append("The band's tempo moves in this song, so the click follows the band's own timing.")
 
@@ -193,7 +158,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "bpm": round(bpm, 2), "bpm_half": rh["bpm_half"], "bpm_double": rh["bpm_double"],
         "time_signature": "6/8" if meter == 2 else f"{meter}/4", "steady_tempo": steady,
         "tempo_drift_ms": rh["tempo_drift_ms"], "first_downbeat": round(first_db, 3),
-        "beat_tracker": rh["method"], "stem_levels": presence, "loop_peaks": loop_peaks, "stem_peaks": stem_peaks,
+        "beat_tracker": rh["method"], "stem_levels": presence, "stem_peaks": stem_peaks,
         "key": key["key"] if key else None, "key_confidence": key["confidence"] if key else None,
         "beats": [round(float(b), 3) for b in rh["beats"]], "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
         "meter": meter, "chords": chords, "sections": [] if basic else sections, "tier": "basic" if basic else "full",

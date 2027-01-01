@@ -1,10 +1,8 @@
-"""Stem separation and loop extraction.
+"""Stem separation.
 
-high (GPU): BS-RoFormer vocals -> Demucs htdemucs_ft on the instrumental -> DrumSep
+high (GPU): BS-RoFormer vocals -> Demucs htdemucs_ft on the instrumental
+fast (CPU): Demucs htdemucs_ft on the song
 Both: guitar and piano are taken out of "other" with htdemucs_6s when they are really there.
-fast (CPU): Demucs htdemucs_ft on the song -> DrumSep
-The loop = the drum stem without kick, snare and cymbal crashes, then cleaned
-(bleed suppression against every other separated part, and a gate between hits).
 """
 import os
 import tempfile
@@ -92,16 +90,6 @@ def _vocals_split(audio, sr):
     return voc, (audio - voc).astype(np.float32)
 
 
-DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
-KIT = ("kick", "snare", "toms", "hh", "ride", "crash")
-
-
-def _drumsep(drums, sr):
-    """Split the drum stem into kick, snare, toms, hh, ride, crash (MDX23C DrumSep)."""
-    out = uvr_separate(drums, sr, DRUMSEP_MODEL, "drumsep")
-    return {k: y for n, y in out.items() for k in KIT if f"({k})" in n}
-
-
 MIN_SHARE = 0.12
 
 
@@ -146,10 +134,8 @@ def split_other(other, sr, device, shifts, min_share=MIN_SHARE, keep_all=False):
 def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct: None, keep_all_parts=False):
     """audio: float32 (2, n) at 44.1 kHz.
 
-    Returns stems: vocals, instrumental, drums, bass, other, loop
-    (loop = the song's own percussion loop with the drum kit and all bleed removed).
+    Returns stems: vocals, instrumental, drums, bass, other (and guitar, piano when present).
     """
-    from .loopclean import clean_loop
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     shifts = 1 if device == "cuda" else 0
 
@@ -172,19 +158,11 @@ def separate(audio, sr, quality="high", device=None, progress=lambda stage, pct:
     if os.environ.get("STEMLOOP_EXTRA_PARTS", "1") == "1":
         progress("finding guitar and piano", 42)
         stems.update(split_other(ft["other"], sr, device, shifts, keep_all=keep_all_parts))
-    if os.environ.get("STEMLOOP_LOOP", "0") != "1":  # loop still in development: stems only
-        return stems
-    progress("taking out the loop", 40)
-    kit = _drumsep(ft["drums"], sr)
-    raw_loop = kit["toms"] + kit["hh"] + kit["ride"]
-    progress("cleaning the loop", 52)
-    refs = [vocals, ft["bass"], ft["other"], kit["kick"], kit["snare"], kit["crash"]]
-    stems["loop"] = clean_loop(raw_loop, refs, sr)
     return stems
 
 
 def stem_presence(stems):
     """Loudness of each instrument stem relative to the loudest one (0..1)."""
-    levels = {k: float(np.sqrt(np.mean(v ** 2))) for k, v in stems.items() if k not in ("instrumental", "loop", "_basic")}
+    levels = {k: float(np.sqrt(np.mean(v ** 2))) for k, v in stems.items() if k not in ("instrumental", "_basic")}
     top = max(levels.values()) or 1.0
     return {k: round(v / top, 3) for k, v in levels.items()}

@@ -72,7 +72,7 @@ def fetch(url: str, dest_base, allowed: set, max_bytes: int, timeout=25, opener=
     opener = opener or urllib.request.build_opener(_NoRedirect)
     for _ in range(6):
         _check_host(url)
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Unmix song fetch)", "Accept": "*/*"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Dwomsua song fetch)", "Accept": "*/*"})
         try:
             resp = opener.open(req, timeout=timeout)
         except urllib.error.HTTPError as e:

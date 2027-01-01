@@ -1,25 +1,23 @@
 import { useEffect, useState } from "react";
 import { View, Text, Pressable, ScrollView, ActivityIndicator, Platform, Share, useWindowDimensions } from "react-native";
 import { router, useLocalSearchParams } from "expo-router";
-import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from "expo-audio";
+import { setAudioModeAsync } from "expo-audio";
 import { getJob, fileUrl, Job, API } from "@/api";
 import { api } from "@/auth";
 import { saveRecent } from "@/recent";
 import { download } from "@/download";
 import Ring from "@/components/Ring";
-import Wave from "@/components/Wave";
 import MixerView from "@/mixer/MixerView";
 import InstrumentIcon from "@/components/InstrumentIcon";
 import TopBar from "@/components/TopBar";
-import { PlayIcon, PauseIcon, DownloadIcon, BackIcon } from "@/components/Icon";
+import { DownloadIcon, BackIcon } from "@/components/Icon";
 import { C, F, WIDE, STEM, STEM_ORDER } from "@/theme";
 
 const STAGE_TEXT: Record<string, string> = {
   "waiting for a GPU": "Waiting to start", starting: "Getting ready", loading: "Getting ready",
-  separating: "Separating the instruments", "taking out the loop": "Taking out the loop",
-  "cleaning the loop": "Cleaning the loop", "saving stems": "Saving the stems",
+  separating: "Separating the instruments", "saving stems": "Saving the stems",
   "finding the tempo": "Finding the tempo", "making the click": "Making the click track",
-  "finishing the loop": "Finishing up", "uploading results": "Almost done",
+  "uploading results": "Almost done",
 };
 const STEPS = ["Separating the instruments", "Saving the stems", "Finding the tempo", "Making the click track"];
 
@@ -31,12 +29,8 @@ export default function JobScreen() {
   const wide = width >= WIDE;
   const [job, setJob] = useState<Job | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [playing, setPlaying] = useState<string | null>(null); // key of what's loaded
-  const [withClick, setWithClick] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
-  const player = useAudioPlayer(null);
-  const status = useAudioPlayerStatus(player);
   const [minsLeft, setMinsLeft] = useState<number | null>(null);
 
   useEffect(() => { setAudioModeAsync({ playsInSilentMode: true }).catch(() => {}); }, []);
@@ -65,35 +59,11 @@ export default function JobScreen() {
       setTimeout(tick, 2500);
     };
     tick();
-    return () => { stop = true; player.pause(); };
+    return () => { stop = true; };
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const u = job?.urls || {};
   const title = (job?.filename || "").replace(/\.[^.]+$/, "");
-  const isLoop = playing === "loop" || playing === "loop_click";
-
-  const toggle = (key: string, path?: string) => {
-    if (!path) return;
-    if (playing === key) {
-      if (status.playing) player.pause();
-      else player.play();
-      return;
-    }
-    player.replace({ uri: fileUrl(path) });
-    player.play();
-    setPlaying(key);
-  };
-
-  const setClick = (on: boolean) => {
-    setWithClick(on);
-    if (isLoop) {
-      const t = status.currentTime;
-      player.replace({ uri: fileUrl(u[on ? "loop_click_mp3" : "loop_mp3"]) });
-      player.seekTo(t).finally(() => player.play());
-      setPlaying(on ? "loop_click" : "loop");
-    }
-  };
-
   const save = async (key: string, path: string | undefined, name: string) => {
     if (!path) return;
     setBusy(key);
@@ -102,7 +72,7 @@ export default function JobScreen() {
 
   const share = async () => {
     const link = Platform.OS === "web" ? window.location.href : `${API}/job/${id}`;
-    try { await Share.share({ message: `${title}: stems on Unmix ${link}` }); } catch {}
+    try { await Share.share({ message: `${title}: practise it on Dwomsua ${link}` }); } catch {}
   };
 
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
@@ -159,7 +129,6 @@ export default function JobScreen() {
   const r = job.report;
   const basic = r.tier === "basic";              // a free-plan song: vocals and the rest only
   const unlock = () => router.push("/plans");
-  const loopOn = isLoop && status.playing;
 
   return (
     <View style={{ flex: 1 }}>
@@ -197,50 +166,15 @@ export default function JobScreen() {
                   <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Chart</Text>
                 </Pressable>
               ) : null}
-              {!basic && r.sections?.length ? (
-                <Pressable onPress={() => router.push({ pathname: "/loops/[id]", params: { id: String(id) } })} accessibilityRole="button"
-                  style={({ pressed }) => ({ height: 50, paddingHorizontal: 18, borderRadius: 16, backgroundColor: C.chip, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
-                  <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Live loops</Text>
-                </Pressable>
-              ) : null}
               <Pressable onPress={share} accessibilityRole="button" accessibilityLabel="Share"
                 style={({ pressed }) => ({ height: 50, paddingHorizontal: 20, borderRadius: 16, backgroundColor: C.chip, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
                 <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Share</Text>
               </Pressable>
             </View>
           </View>
-          {r.warnings.filter((w) => !w.includes("loop")).map((w) => (
+          {r.warnings.map((w) => (
             <Text key={w} style={{ marginTop: 14, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>{w}</Text>
           ))}
-
-          {/* the loop (only when the server made one) */}
-          {u.loop_mp3 ? (
-            <View style={{ marginTop: 24, borderRadius: 24, backgroundColor: C.card, padding: 20, gap: 16 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                <View style={{ flex: 1, paddingRight: 12 }}>
-                  <Text style={{ fontFamily: F.bold, fontSize: 18, color: C.cardInk }}>The loop</Text>
-                  <Text style={{ marginTop: 2, fontFamily: F.regular, fontSize: 13, color: C.cardMuted }}>From the song, full length</Text>
-                </View>
-                <Pressable onPress={() => toggle(withClick ? "loop_click" : "loop", u[withClick ? "loop_click_mp3" : "loop_mp3"])}
-                  accessibilityRole="button" accessibilityLabel={loopOn ? "Pause the loop" : "Play the loop"}
-                  style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: C.blue, alignItems: "center", justifyContent: "center" }}>
-                  {loopOn ? <PauseIcon color={C.onBlue} /> : <PlayIcon color={C.onBlue} />}
-                </Pressable>
-              </View>
-              <Wave peaks={r.loop_peaks?.length ? r.loop_peaks : Array(48).fill(0.15)} progress={isLoop && status.duration ? status.currentTime / status.duration : 0}
-                color={C.cardLine} played={C.blue} onSeek={(f) => { if (isLoop && status.duration) player.seekTo(f * status.duration); }} label="Loop position" />
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <Pressable onPress={() => setClick(!withClick)} accessibilityRole="switch" accessibilityState={{ checked: withClick }}
-                  style={{ flex: 1, height: 46, borderRadius: 14, borderWidth: 1, borderColor: C.cardLine, alignItems: "center", justifyContent: "center" }}>
-                  <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.cardInk }}>{withClick ? "Click on" : "Click off"}</Text>
-                </Pressable>
-                <Pressable onPress={() => save("dl_loop", u[withClick ? "loop_click_mp3" : "loop_mp3"], `${title} - loop.mp3`)} accessibilityRole="button"
-                  style={{ flex: 1, height: 46, borderRadius: 14, backgroundColor: C.blue, alignItems: "center", justifyContent: "center" }}>
-                  <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.onBlue }}>Download loop</Text>
-                </Pressable>
-              </View>
-            </View>
-          ) : null}
 
           {/* mixer: every part together, each with its own volume */}
           <View style={{ marginTop: 26 }}>

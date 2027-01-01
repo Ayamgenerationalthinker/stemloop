@@ -8,7 +8,7 @@ export const API = Platform.OS === "web" && typeof window !== "undefined" ? wind
 export type Report = {
   duration_seconds: number; bpm: number; bpm_half: number; bpm_double: number;
   time_signature: string; steady_tempo: boolean; warnings: string[];
-  loop_peaks?: number[]; stem_peaks?: Record<string, number[]>; files: Record<string, string>;
+  stem_peaks?: Record<string, number[]>; files: Record<string, string>;
   key?: string | null; key_confidence?: number | null; downbeats?: number[]; beats?: number[]; meter?: number;
   chords?: [number, number, string][];
   sections?: { start: number; end: number; name: string; kind: string }[];
@@ -46,7 +46,7 @@ export function uploadSong(song: Picked, onProgress: (pct: number) => void, auth
 export async function getJob(id: string): Promise<Job> {
   const r = await fetch(`${API}/api/jobs/${id}`);
   if (r.status === 404) throw new Error("This song is no longer available.");
-  if (!r.ok) throw new Error("Couldn't reach Unmix. Retrying…");
+  if (!r.ok) throw new Error("Couldn't reach Dwomsua. Retrying…");
   return r.json();
 }
 

@@ -81,7 +81,7 @@ export default function Plans() {
     <View style={{ borderRadius: 28, backgroundColor: C.card, padding: wide ? 30 : 22, overflow: "hidden" }}>
       <View pointerEvents="none" style={{ position: "absolute", right: -90, top: -110, width: 320, height: 320, borderRadius: 160, backgroundColor: "rgba(46,68,240,0.3)" }} />
       <View pointerEvents="none" style={{ position: "absolute", left: -120, bottom: -160, width: 300, height: 300, borderRadius: 150, backgroundColor: "rgba(46,68,240,0.18)" }} />
-      <Text style={{ fontFamily: F.semibold, fontSize: 13, color: "#AEB6FF" }}>Unmix Unlimited</Text>
+      <Text style={{ fontFamily: F.semibold, fontSize: 13, color: "#AEB6FF" }}>Dwomsua Unlimited</Text>
 
       {/* monthly / yearly */}
       <View accessibilityRole="radiogroup" style={{ marginTop: 14, flexDirection: "row", backgroundColor: "rgba(255,255,255,0.08)", borderRadius: 14, padding: 4, alignSelf: "flex-start" }}>

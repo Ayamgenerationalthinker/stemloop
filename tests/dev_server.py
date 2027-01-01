@@ -9,7 +9,6 @@ from tests.synth import song
 from tests.test_pipeline import as_stems
 
 stems = as_stems(song(bpm=76)[0])
-stems.pop("loop", None)  # stems-only, like the live site for now
 store, data = {}, "/tmp/stemloop_dev"
 
 

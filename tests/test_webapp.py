@@ -49,12 +49,12 @@ def test_full_flow(setup):
     assert j["status"] == "done", j
     assert j["report"]["bpm"] == 76.0
     assert j["filename"] == "My Song.wav"
-    for key in ("loop", "loop_mp3", "loop_click_mp3", "stem_vocals_mp3", "click_song_mp3"):
+    for key in ("stem_vocals_mp3", "click_song_mp3"):
         assert key in j["urls"], key
 
-    f = client.get(j["urls"]["loop_mp3"] + "&download=My Song - loop.mp3")
+    f = client.get(j["urls"]["stem_vocals_mp3"] + "&download=My Song - Vocals.mp3")
     assert f.status_code == 200 and len(f.content) > 10000
-    assert "My%20Song%20-%20loop.mp3" in f.headers["content-disposition"]
+    assert "My%20Song%20-%20Vocals.mp3" in f.headers["content-disposition"]
     # the uploaded song is removed after processing
     assert not list((data / "jobs" / job_id).glob("input.*"))
 
@@ -125,7 +125,7 @@ def test_key_change_and_mix_download(tmp_path):
     mix = tmp_path / "Song.wav"
     save_wav(mix, sum(stems.values()))
     from tests.test_pipeline import as_stems
-    st = as_stems(stems); st.pop("loop", None)
+    st = as_stems(stems)
     calls = []
 
     def spawn_render(kind, job_id, params):

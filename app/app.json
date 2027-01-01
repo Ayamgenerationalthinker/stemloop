@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Unmix",
+    "name": "Dwomsua",
     "slug": "stemloop",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -12,7 +12,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#FFFFFF",
+        "backgroundColor": "#2E44F0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -31,7 +31,7 @@
       "expo-font",
       "expo-router"
     ],
-    "scheme": "stemloop",
+    "scheme": "dwomsua",
     "experiments": {
       "typedRoutes": true
     },
