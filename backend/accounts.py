@@ -367,19 +367,26 @@ class Paystack:
         import urllib.request, urllib.error, socket
         req = urllib.request.Request(self.BASE + path, method=method,
                                      data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": f"Bearer {self.key.strip()}", "Content-Type": "application/json"})
+                                     headers={"Authorization": f"Bearer {self.key.strip()}", "Content-Type": "application/json",
+                                              # Paystack's firewall turns away Python's default "Python-urllib" label
+                                              "User-Agent": "Tunewell/1.0 (+https://princefiebor10--stemloop-web.us-east.modal.run)",
+                                              "Accept": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
+            raw = b""
             try:
-                msg = json.loads(e.read()).get("message") or ""
+                raw = e.read()
+                msg = json.loads(raw).get("message") or ""
             except Exception:
                 msg = ""
-            print("paystack refused", method, path, e.code, msg)
+            print("paystack refused", method, path, e.code, msg or raw[:300])
             if e.code == 401:
                 raise AuthError("Payments are set up with a wrong Paystack key. The site owner needs to check it.", 502)
-            raise AuthError(f"Paystack said: {msg or 'the payment could not start'}.", 502)
+            if not msg and e.code == 403:
+                raise AuthError("Paystack blocked the request (error 403). Try again in a minute.", 502)
+            raise AuthError(f"Paystack said: {msg or 'the payment could not start'} (error {e.code}).", 502)
         except (urllib.error.URLError, socket.timeout, TimeoutError) as e:
             print("paystack unreachable", method, path, repr(e))
             raise AuthError("Paystack didn't answer. Try again in a minute.", 504)

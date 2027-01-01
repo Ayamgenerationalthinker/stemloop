@@ -231,7 +231,7 @@ def test_paystack_refusal_is_explained(monkeypatch):
         p.initialize("a@b.c", 4900, "sl_" + "0" * 20, "https://x/paid", {})
         assert False
     except AuthError as e:
-        assert "Currency not supported by merchant" in str(e) and e.status == 502
+        assert "Currency not supported by merchant" in str(e) and e.status == 502 and "400" in str(e)
     monkeypatch.setattr(urllib.request, "urlopen", refuse(401, "Invalid key"))
     try:
         p.initialize("a@b.c", 4900, "sl_" + "0" * 20, "https://x/paid", {})
@@ -246,3 +246,20 @@ def test_paystack_refusal_is_explained(monkeypatch):
         assert False
     except AuthError as e:
         assert e.status == 504
+
+
+def test_paystack_requests_carry_an_app_name(monkeypatch):
+    """Paystack's firewall refuses Python's default label, so every request names the app."""
+    import json as _json, urllib.request
+    from backend.accounts import Paystack
+    seen = {}
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return _json.dumps({"status": True, "data": {"authorization_url": "https://checkout.paystack.com/x"}}).encode()
+    def fake(req, timeout=0):
+        seen.update({k.lower(): v for k, v in req.header_items()})
+        return R()
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    assert Paystack("sk_test_x").initialize("a@b.c", 4900, "sl_" + "0" * 20, "https://x/paid", {}).startswith("https://checkout")
+    assert "python-urllib" not in seen.get("user-agent", "python-urllib").lower()
