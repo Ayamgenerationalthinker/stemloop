@@ -63,6 +63,12 @@ def budget_left(store, free):
     return None
 
 
+# Key change is hidden in the app for now: don't spend machine time making keys nobody can pick.
+def keys_ready_in_advance():
+    return os.environ.get("TUNEWELL_KEYS", "") == "on"
+CLICK_VERSION = 3          # same as pipeline/click.py (the web server doesn't load the pipeline)
+
+
 def job_dir(data_dir, job_id):
     return Path(data_dir) / "jobs" / job_id
 
@@ -637,12 +643,13 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         job = done_job(job_id)
         rep = job.get("report") or {}
         extra = {}
-        if "click_v" not in rep and "click_song_play" in (rep.get("files") or {}):
+        cv = rep.get("click_v", 0)
+        if cv != -1 and cv < CLICK_VERSION and "click_song_play" in (rep.get("files") or {}):
             # made before the better metronome: redo its click from its drums (CPU, seconds); the
             # app checks back and swaps the new click in
             if task(f"{job_id}:click", "click", job_id, {}).get("status") != "error":
-                extra = {"click": "redoing"}
-        if job.get("paid_with") not in ("pass", "credit"):
+                extra = {"click": "redoing", "click_v": CLICK_VERSION}
+        if not keys_ready_in_advance() or job.get("paid_with") not in ("pass", "credit"):
             return {"status": "skipped", **extra}          # keys ready in advance: Unlimited songs only
         if all(_current(store.get(f"{job_id}:pitch:{m:+d}")) for m in (1, -1)):
             return {"status": "done", **extra}

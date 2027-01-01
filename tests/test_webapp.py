@@ -171,6 +171,12 @@ def test_key_change_and_mix_download(tmp_path):
     assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()["status"] == "done" and len(calls) == n
     assert c.get(f"/api/jobs/{jid}/pitch/2").json()["status"] == "done"
     assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 9}).status_code == 400
+    # key change is hidden in the app for now: nothing is prepared in advance
+    store[jid] = {**store[jid], "paid_with": "pass"}
+    assert c.post(f"/api/jobs/{jid}/warm").json()["status"] == "skipped"
+    store[jid] = {**store[jid], "paid_with": None}
+    import os
+    os.environ["TUNEWELL_KEYS"] = "on"
     # the free first song: no keys prepared in advance (that costs GPU time); Unlimited songs get them
     assert c.post(f"/api/jobs/{jid}/warm").json()["status"] == "skipped"
     store[jid] = {**store[jid], "paid_with": "pass"}
@@ -206,14 +212,17 @@ def test_key_change_and_mix_download(tmp_path):
     assert "v" not in c.get(f"/api/jobs/{jid}/pitch/2").json()
 
     # a song made before the better metronome gets a new click from its drums when it opens
-    assert store[jid]["report"]["click_v"] >= 2
-    job = dict(store[jid]); job["report"] = {k: v for k, v in job["report"].items() if k != "click_v"}
+    os.environ.pop("TUNEWELL_KEYS", None)
+    from backend.webapp import CLICK_VERSION
+    from pipeline.click import CLICK_VERSION as PIPE_V
+    assert store[jid]["report"]["click_v"] == CLICK_VERSION == PIPE_V
+    job = dict(store[jid]); job["report"] = {**job["report"], "click_v": 2}       # the previous click
     store[jid] = job
     old_click = c.get(f"/api/jobs/{jid}").json()["urls"]["click_song_play"]
     c.post(f"/api/jobs/{jid}/warm")
     assert "click" in calls
     j2 = c.get(f"/api/jobs/{jid}").json()
-    assert j2["report"]["click_v"] >= 2 and j2["urls"]["click_song_play"] != old_click
+    assert j2["report"]["click_v"] == CLICK_VERSION and j2["urls"]["click_song_play"] != old_click
     assert c.get(j2["urls"]["click_song_play"]).status_code == 200
     n = len(calls)
     c.post(f"/api/jobs/{jid}/warm")

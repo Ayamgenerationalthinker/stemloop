@@ -23,6 +23,7 @@ const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).p
 const LOOP_BARS = [2, 4, 8];
 const SPEEDS = { min: 0.5, max: 1.5, step: 0.05 };
 const KEY_RANGE = 6;
+const KEY_CHANGE = false;   // key change is hidden until it sounds right (turn back on here)
 
 export default function MixerView({ song, parts, wide, onDownload, busy, exportOpen, setExportOpen, zipUrl, basic = false, onUnlock, onSongUpdate }:
   { song: Song; parts: Part[]; wide: boolean; onDownload: (p: Part) => void; busy: string | null;
@@ -86,7 +87,8 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
         if (stop) return;
         try {
           const j = await api(`/api/jobs/${song.id}`);
-          if ((j?.report?.click_v ?? 0) !== 0) { onSongUpdate?.(j); return; }
+          const v = j?.report?.click_v ?? 0;
+          if (v === -1 || v >= (r.click_v ?? 1)) { onSongUpdate?.(j); return; }
         } catch {}
       }
     }).catch(() => {});
@@ -347,11 +349,11 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
             onDown={() => setSpeed((s) => Math.max(SPEEDS.min, Math.round((s - SPEEDS.step) * 100) / 100))}
             onUp={() => setSpeed((s) => Math.min(SPEEDS.max, Math.round((s + SPEEDS.step) * 100) / 100))}
             onReset={() => setSpeed(1)} />
-          <Stepper label="Key" value={semi === 0 ? "0" : semi > 0 ? `+${semi}` : `${semi}`}
+          {KEY_CHANGE ? <Stepper label="Key" value={semi === 0 ? "0" : semi > 0 ? `+${semi}` : `${semi}`}
             sub={keyBusy ? "Changing…" : wantKey ? pretty(wantKey) : "Semitones"} busy={keyBusy}
             canDown={semi > -KEY_RANGE} canUp={semi < KEY_RANGE} changed={semi !== 0}
             onDown={() => changeKey(Math.max(-KEY_RANGE, semi - 1))} onUp={() => changeKey(Math.min(KEY_RANGE, semi + 1))}
-            onReset={() => changeKey(0)} />
+            onReset={() => changeKey(0)} /> : null}
         </View>
         <View style={{ flexDirection: "row", gap: 10, flex: wide ? 1 : undefined }}>
           {hasClick ? (

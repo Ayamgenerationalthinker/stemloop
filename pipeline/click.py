@@ -1,24 +1,23 @@
 """Click track generation (accented downbeats, count-in)."""
 import numpy as np
 
-CLICK_VERSION = 2      # 2: tempo and beats from the drums themselves, locked to the drummer
+CLICK_VERSION = 3      # 2: beats locked to the drummer; 3: a Moises-style click sound (keep backend/webapp.py in step)
 
 
-def _tick(sr, freq, length=0.045, gain=0.8):
-    """A short woodblock-like tick: a sharp attack that cuts through a full band, two partials
-    for body, and a quick decay so it never smears into the next beat."""
+def _tick(sr, freq, length=0.03, gain=0.8):
+    """A practice-app click (the kind Moises and DAWs use): a short, dry, bright electronic tick
+    with a hard edge and almost no tail, so it is sharp in time and never muddies the band."""
     t = np.arange(int(length * sr)) / sr
-    body = np.sin(2 * np.pi * freq * t) + 0.35 * np.sin(2 * np.pi * freq * 2.76 * t) * np.exp(-t * 60)
-    env = np.exp(-t * 75) * np.minimum(1.0, t * sr / 24)            # 0.5 ms fade-in: no pop
-    rng = np.random.default_rng(int(freq))
-    attack = rng.standard_normal(len(t)) * np.exp(-t * 900) * 0.25
-    x = (body * env + attack) / 1.35
-    return (gain * x).astype(np.float32)
+    tone = np.sin(2 * np.pi * freq * t) * np.exp(-t / 0.0045)
+    edge = np.random.default_rng(int(freq)).standard_normal(len(t)) * np.exp(-t / 0.0006) * 0.35
+    edge = np.convolve(edge, np.ones(3) / 3, "same")               # take the hiss off the edge
+    x = (tone + edge) * np.minimum(1.0, t * sr / 8)                  # ~0.2 ms rise: crisp, no pop
+    return (gain * x / np.abs(x).max()).astype(np.float32)
 
 
 def render_click(times, accents, n_samples, sr):
     """Place ticks at `times` (seconds). accents[i] True = bar start (higher pitch)."""
-    hi, lo = _tick(sr, 1760, gain=0.9), _tick(sr, 1175, gain=0.6)   # bar start higher and louder
+    hi, lo = _tick(sr, 1900, gain=0.9), _tick(sr, 1350, gain=0.7)   # bar start higher and a little louder
     out = np.zeros(n_samples, np.float32)
     for t, acc in zip(times, accents):
         s = int(round(t * sr))
