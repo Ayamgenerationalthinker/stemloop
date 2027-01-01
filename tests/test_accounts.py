@@ -214,3 +214,34 @@ def test_account_details_and_history(tmp_path):
     song = real_song(tmp_path, 1)
     c.post("/api/jobs", files={"file": song}, headers=H)
     assert c.get("/api/me", headers=H).json()["me"]["songs_this_month"] == 1
+
+
+def test_paystack_refusal_is_explained(monkeypatch):
+    """A refused or silent Paystack call becomes a clear message, not a hang or a bare 500."""
+    import io, json as _json, urllib.error, urllib.request
+    from backend.accounts import Paystack, AuthError
+    def refuse(code, msg):
+        def f(req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(_json.dumps({"status": False, "message": msg}).encode()))
+        return f
+    p = Paystack("sk_test_x \n")
+    monkeypatch.setattr(urllib.request, "urlopen", refuse(400, "Currency not supported by merchant"))
+    try:
+        p.initialize("a@b.c", 4900, "sl_" + "0" * 20, "https://x/paid", {})
+        assert False
+    except AuthError as e:
+        assert "Currency not supported by merchant" in str(e) and e.status == 502
+    monkeypatch.setattr(urllib.request, "urlopen", refuse(401, "Invalid key"))
+    try:
+        p.initialize("a@b.c", 4900, "sl_" + "0" * 20, "https://x/paid", {})
+        assert False
+    except AuthError as e:
+        assert "wrong Paystack key" in str(e)
+    def slow(req, timeout=0):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    try:
+        p.verify("sl_" + "0" * 20)
+        assert False
+    except AuthError as e:
+        assert e.status == 504

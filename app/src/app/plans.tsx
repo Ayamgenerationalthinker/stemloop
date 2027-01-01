@@ -65,8 +65,16 @@ export default function Plans() {
     setBusy(true); setNote(null);
     try {
       const web = Platform.OS === "web";
-      const r = await api("/api/pay/start", { method: "POST",
-        body: JSON.stringify({ pack: chosen.id, return_url: web ? `${window.location.origin}/paid` : undefined }) });
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), 30000);
+      let r: any;
+      try {
+        r = await api("/api/pay/start", { method: "POST", signal: stop.signal,
+          body: JSON.stringify({ pack: chosen.id, return_url: web ? `${window.location.origin}/paid` : undefined }) });
+      } catch (e: any) {
+        throw stop.signal.aborted ? new Error("Paystack is taking too long to open. Check your connection and tap Pay again.") : e;
+      } finally { clearTimeout(timer); }
+      if (!r?.authorization_url) throw new Error("The payment page didn't open. Tap Pay again.");
       if (web) { window.location.href = r.authorization_url; return; }
       pending.current = r.reference;
       await Linking.openURL(r.authorization_url);

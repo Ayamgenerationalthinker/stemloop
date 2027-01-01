@@ -364,12 +364,27 @@ class Paystack:
         return bool(self.key)
 
     def _req(self, method, path, body=None):
-        import urllib.request
+        """Call Paystack. If Paystack refuses (a wrong key, a currency the business can't take) or
+        doesn't answer, say why in plain words instead of failing silently."""
+        import urllib.request, urllib.error, socket
         req = urllib.request.Request(self.BASE + path, method=method,
                                      data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read())
+                                     headers={"Authorization": f"Bearer {self.key.strip()}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read()).get("message") or ""
+            except Exception:
+                msg = ""
+            print("paystack refused", method, path, e.code, msg)
+            if e.code == 401:
+                raise AuthError("Payments are set up with a wrong Paystack key. The site owner needs to check it.", 502)
+            raise AuthError(f"Paystack said: {msg or 'the payment could not start'}.", 502)
+        except (urllib.error.URLError, socket.timeout, TimeoutError) as e:
+            print("paystack unreachable", method, path, repr(e))
+            raise AuthError("Paystack didn't answer. Try again in a minute.", 504)
 
     def initialize(self, email, amount, reference, callback_url, metadata):
         r = self._req("POST", "/transaction/initialize", {
