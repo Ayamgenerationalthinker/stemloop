@@ -98,7 +98,7 @@ def _paystack():
 # With a GPU, this machine separates the song itself, then analyses and saves the parts on its own cores.
 @app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=4.0 if GPU else 2.0, memory=16384 if GPU else 12288,
               timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=8,
-              scaledown_window=30)   # shut down 30 s after the last song: idle machines still cost money
+              scaledown_window=120)  # awake 2 min after a song: the next song or the vocal split starts warm
 def process_job(job_id: str):
     from backend.webapp import run_job
     from pipeline.process import process
@@ -193,7 +193,7 @@ def separate_whole(job_id: str, src: str, quality: str):
 
 
 @app.function(image=render_image, cpu=float(RENDER_CPUS), memory=8192, volumes={DATA: volume}, timeout=20 * 60,
-              scaledown_window=30)
+              scaledown_window=60)
 def render_task(kind: str, job_id: str, params: dict):
     """Key changes and mix downloads: ffmpeg + Rubber Band on CPU, no GPU needed. Every piece of
     every part runs at once, one per processor: Modal bills processor-seconds, so 32 processors
@@ -204,14 +204,18 @@ def render_task(kind: str, job_id: str, params: dict):
 
 # Lead and backing vocals: a big model, quick on a GPU (on CPU it takes many minutes, so it gets a big machine)
 @app.function(image=gpu_image, gpu=GPU, cpu=4.0 if GPU else 8.0, memory=16384, volumes={DATA: volume}, timeout=60 * 60,
-              scaledown_window=30,
+              scaledown_window=120,
               max_containers=4)
 def voices_task(kind: str, job_id: str, params: dict):
     from backend.webapp import run_render
     return run_render(DATA, jobs, kind, job_id, params, commit=volume.commit, reload=volume.reload)
 
 
-@app.function(image=web_image, volumes={DATA: volume}, timeout=10 * 60, secrets=secrets)
+# The web server streams every part to the player at once: a full core and 1 GB (Modal's default is
+# an eighth of a core and 128 MB, which made Play crawl), awake 5 minutes after the last request so a
+# practice session never meets a cold start. Idle cost: about a third of a US cent per session.
+@app.function(image=web_image, volumes={DATA: volume}, timeout=10 * 60, secrets=secrets,
+              cpu=1.0, memory=1024, scaledown_window=300)
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app()
 def web():

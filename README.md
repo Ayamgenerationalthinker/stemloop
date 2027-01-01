@@ -55,7 +55,7 @@ python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
 - Monthly compute budget, so Modal stays inside its free credits: free songs pause at about $12 of
   estimated use a month (`BUDGET_FREE_USD`), new songs for everyone at $25 (`BUDGET_TOTAL_USD`).
   An identical file someone already separated is copied, not separated again. Keys one up and one
-  down are prepared in advance only for Unlimited songs, and idle machines shut down after 30 s.
+  down are prepared in advance only for Unlimited songs, idle GPU machines shut down after 2 minutes, the web server after 5.
 - Unlimited: GH₵49 for 30 days or GH₵399 for a year (change with `STEMLOOP_PACKS`). Paid once by mobile
   money or card through Paystack; nothing renews by itself, buying again adds the time. Fair use:
   `PASS_SONG_CAP`=150 songs a month. A song that fails is given back.
