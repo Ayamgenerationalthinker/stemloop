@@ -43,7 +43,8 @@ const audioCtx = () => {
   return ctx;
 };
 
-function webVoice(url: string, gain: number, rate: number): Voice {
+function webVoice(first: string, gain: number, rate: number): Voice {
+  let url = first;
   const el = new Audio();
   el.preload = "auto";
   el.crossOrigin = "anonymous";
@@ -52,6 +53,24 @@ function webVoice(url: string, gain: number, rate: number): Voice {
   (el as any).playsInline = true;
   el.src = url;
   el.playbackRate = rate;
+  // a download cut off (a network blip, a server restart) leaves a part stuck: ask for it again,
+  // from where the song is, up to 4 times; the other parts wait for it as usual
+  let tries = 0;
+  let lastSeen = Date.now();
+  let lastMark = -1;
+  const retry = () => {
+    if (tries >= 4 || el.readyState >= 3) return;
+    tries++;
+    const at = el.currentTime;
+    const sep = url.includes("?") ? "&" : "?";
+    el.src = `${url}${sep}r=${tries}`;
+    el.playbackRate = r;
+    el.load();
+    try { el.currentTime = at; } catch {}
+    lastSeen = Date.now();
+  };
+  el.addEventListener("error", () => setTimeout(retry, 1500 * (tries + 1)));
+  el.addEventListener("progress", () => { lastSeen = Date.now(); });
   let node: GainNode | null = null;
   let level = gain;
   let r = rate;
@@ -91,10 +110,14 @@ function webVoice(url: string, gain: number, rate: number): Voice {
     },
     setRate: (x) => { r = x; el.playbackRate = x; },
     nudge: (f) => { const want = r * f; if (Math.abs(el.playbackRate - want) > 1e-4) el.playbackRate = want; },
-    setSrc: (u) => { el.src = u; el.playbackRate = r; el.load(); },
+    setSrc: (u) => { url = u; tries = 0; el.src = u; el.playbackRate = r; el.load(); lastSeen = Date.now(); },
     canPlay: () => el.readyState >= 3,
     loaded: () => {
       if (el.readyState >= 3) return 1;
+      // no new data for 12 s while we wait for this part: the download stalled, start it again
+      const mark = el.buffered.length ? el.buffered.end(el.buffered.length - 1) : 0;
+      if (mark !== lastMark) { lastMark = mark; lastSeen = Date.now(); }
+      else if (Date.now() - lastSeen > 12000) retry();
       try {   // buffered seconds ahead of the playhead, against the ~6 s a browser wants before playing
         for (let i = 0; i < el.buffered.length; i++) {
           if (el.buffered.start(i) <= el.currentTime + 0.1 && el.buffered.end(i) >= el.currentTime) {
