@@ -46,8 +46,84 @@ def check_semitones(n):
     return n
 
 
+PITCH_VERSION = 2      # raise when key changes sound better: each song makes its keys again when next used
+
+
 def pitch_dir(out_dir, n):
-    return Path(out_dir) / "pitch" / f"{n:+d}"
+    return Path(out_dir) / "pitch" / f"v{PITCH_VERSION}" / f"{n:+d}"
+
+
+# ---- the singer keeps their own voice -------------------------------------------------------------
+# Rubber Band's formant option keeps a voice right going up, but going down it lets a high voice
+# (most gospel leads and backing singers) slide toward a darker, different-sounding singer:
+# measured on sung vowels at 150-450 Hz moved 2-6 semitones down, the harmonics ended 6.2 dB away
+# from the same singer singing lower (9.4 dB at -5 for a 350 Hz voice), against 12 dB with no
+# formant keeping at all. So after a key change DOWN, every moment of a voice part is given back
+# the original's spectral envelope (its "true envelope": the curve over the harmonics, which is
+# the singer's vowel and tone): 6.2 -> 3.2 dB. Going up it gained little and, on one voice model,
+# cost a little, so key changes up keep Rubber Band's own result.
+ENV_N, ENV_HOP, ENV_ORDER = 2048, 512, 26
+
+
+def _frames(x, i0, i1):
+    """Windowed frames i0..i1-1 of a mono signal (frame i starts at i*HOP - N/2)."""
+    w = np.hanning(ENV_N).astype(np.float32)
+    idx = np.arange(ENV_N)[None, :] + ENV_HOP * np.arange(i0, i1)[:, None] - ENV_N // 2
+    ok = (idx >= 0) & (idx < len(x))
+    return np.where(ok, x[np.clip(idx, 0, len(x) - 1)], 0).astype(np.float32) * w
+
+
+def _true_env(mag, order=ENV_ORDER, iters=12):
+    """Log envelope through the harmonic peaks of each frame (iterated cepstral smoothing)."""
+    a = np.log(mag + 1e-7)
+    v = a.copy()
+    for _ in range(iters):
+        c = np.fft.irfft(v, n=ENV_N, axis=1)
+        c[:, order: ENV_N - order + 1] = 0
+        env = np.fft.rfft(c, axis=1).real
+        v = np.maximum(a, env)
+    return env
+
+
+def keep_voice(orig, shifted, limit_db=12.0, block=1024):
+    """orig, shifted: (channels, samples), same timing. Returns shifted with the original's
+    envelope (formants) restored, frame by frame; quiet moments are left alone."""
+    n = shifted.shape[1]
+    mo, ms = orig.mean(0)[:n], shifted.mean(0)
+    if len(mo) < n:
+        mo = np.pad(mo, (0, n - len(mo)))
+    frames = n // ENV_HOP + 2
+    lim = limit_db / 20 * np.log(10)
+    w = np.hanning(ENV_N).astype(np.float32)
+    out = np.zeros((shifted.shape[0], n + 3 * ENV_N), np.float32)
+    norm = np.zeros(n + 3 * ENV_N, np.float32)
+    # loudness reference for "quiet": the loudest frames of the part
+    lv = np.log(np.convolve(mo ** 2, np.ones(ENV_N) / ENV_N, mode="same")[::ENV_HOP] + 1e-12)
+    peak = float(np.percentile(lv, 99))
+    for i0 in range(0, frames, block):
+        i1 = min(frames, i0 + block)
+        a0, a1 = max(0, i0 - 1), min(frames, i1 + 1)          # one frame either side for smoothing
+        Xo, Xm = np.fft.rfft(_frames(mo, a0, a1), axis=1), np.fft.rfft(_frames(ms, a0, a1), axis=1)
+        g = _true_env(np.abs(Xo)) - _true_env(np.abs(Xm))
+        g = np.clip(g, -lim, lim)
+        level = np.log((np.abs(Xo) ** 2).sum(1) / (w ** 2).sum() + 1e-12)
+        g *= np.clip((level - (peak - 9.0)) / 4.0, 0, 1)[:, None]   # fades out 40-60 dB below the loudest
+        gs = g.copy()
+        gs[1:-1] = 0.25 * g[:-2] + 0.5 * g[1:-1] + 0.25 * g[2:]
+        gain = np.exp(gs[i0 - a0: i0 - a0 + (i1 - i0)]).astype(np.float32)
+        for c in range(shifted.shape[0]):
+            X = np.fft.rfft(_frames(shifted[c], i0, i1), axis=1) * gain
+            y = np.fft.irfft(X, n=ENV_N, axis=1).astype(np.float32) * w
+            for k, f in enumerate(y):
+                st = (i0 + k) * ENV_HOP            # frame start + N/2 offset in the padded buffer
+                out[c, st: st + ENV_N] += f
+        for k in range(i1 - i0):
+            st = (i0 + k) * ENV_HOP
+            norm[st: st + ENV_N] += w * w
+    out = out[:, ENV_N // 2: ENV_N // 2 + n] / np.maximum(norm[ENV_N // 2: ENV_N // 2 + n], 1e-3)
+    # same loudness as before the correction: only the tone of the voice changes
+    out *= np.sqrt((shifted ** 2).mean() / max(float((out ** 2).mean()), 1e-12))
+    return out.astype(np.float32)
 
 
 def _source(out_dir, files, part):
@@ -69,6 +145,16 @@ def stretch(src, dest, semitones=0, speed=1.0, voice=False):
             cmd += ["-F"]
         out = Path(tmp) / "out.wav"
         subprocess.run(cmd + [str(wav), str(out)], check=True, timeout=1800, capture_output=True)
+        if voice == "singer" and semitones < 0:
+            import soundfile as sf
+            ref = wav
+            if abs(speed - 1) > 1e-6:          # the original at the new speed, to line the two up
+                ref = Path(tmp) / "ref.wav"
+                subprocess.run(["rubberband", "-q", "-3", "-T", f"{speed:.4f}", str(wav), str(ref)],
+                               check=True, timeout=1800, capture_output=True)
+            x, sr = sf.read(str(ref), dtype="float32", always_2d=True)
+            y, _ = sf.read(str(out), dtype="float32", always_2d=True)
+            sf.write(str(out), np.clip(keep_voice(x.T, y.T), -1, 1).T, sr, subtype="FLOAT")
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(out), "-c:a", "flac", "-sample_fmt", "s32", str(dest)],
                        check=True, timeout=600)
 
@@ -103,7 +189,8 @@ def _pieces(x, sr):
 
 
 def _rubberband(x, sr, semitones, voice):
-    """Shift one piece (channels, samples) with Rubber Band R3; same length out as in."""
+    """Shift one piece (channels, samples) with Rubber Band R3; same length out as in.
+    voice: True keeps formants; "singer" also gives back the singer's own envelope (keep_voice)."""
     import soundfile as sf
     with tempfile.TemporaryDirectory() as tmp:
         i, o = Path(tmp) / "i.wav", Path(tmp) / "o.wav"
@@ -114,6 +201,8 @@ def _rubberband(x, sr, semitones, voice):
     y = y.T[:, : x.shape[1]]
     if y.shape[1] < x.shape[1]:
         y = np.pad(y, ((0, 0), (0, x.shape[1] - y.shape[1])))
+    if voice == "singer" and semitones < 0:
+        y = keep_voice(x, y)
     return y
 
 
@@ -168,6 +257,9 @@ def render_pitch(out_dir, files, n):
     out_dir = Path(out_dir)
     dest = pitch_dir(out_dir, n)
     dest.mkdir(parents=True, exist_ok=True)
+    for old in (out_dir / "pitch").glob(f"*{n:+d}"):           # this key made the old way: no longer used
+        if old.is_dir() and old.parent == out_dir / "pitch":
+            shutil.rmtree(old, ignore_errors=True)
     todo, sr = {}, 44100
     split = bool(_source(out_dir, files, "lead") and _source(out_dir, files, "backing"))
     for part in PARTS:
@@ -177,7 +269,7 @@ def render_pitch(out_dir, files, n):
         if part == "vocals" and split:      # the app plays lead + backing instead: don't shift twice
             continue
         x, sr = sf.read(str(src), dtype="float32", always_2d=True)
-        todo[part] = (x.T, KEEP_FORMANTS or part in VOICES)
+        todo[part] = (x.T, "singer" if part in VOICES else KEEP_FORMANTS)
     if todo and n:
         shifted = shift_parts(todo, n, sr)
 
@@ -299,7 +391,7 @@ def render_export(out_dir, files, gains, semitones, speed, title="mix"):
         if abs(speed - 1) < 1e-6 and ready.is_file():
             return part, g, ready
         dest = work / f"{part}.flac"
-        stretch(src, dest, semitones=semis, speed=speed, voice=KEEP_FORMANTS or part in VOICES)
+        stretch(src, dest, semitones=semis, speed=speed, voice="singer" if part in VOICES else KEEP_FORMANTS)
         return part, g, dest
 
     try:
@@ -324,3 +416,52 @@ def render_export(out_dir, files, gains, semitones, speed, title="mix"):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return str(target.relative_to(out_dir))
+
+
+def remake_click(out_dir, report):
+    """A song made before the better metronome: find its tempo and beats again from its drums part
+    and make a new click (a few seconds on a CPU). Returns the report fields to update, or None
+    when the song has no drums part or no click."""
+    import soundfile as sf
+    from pipeline import rhythm, click
+    out_dir = Path(out_dir)
+    files = report.get("files") or {}
+    src = _source(out_dir, files, "drums")
+    if not src or not ("click_song" in files or "click_song_play" in files):
+        return None
+    y, sr = sf.read(str(src), dtype="float32", always_2d=True)
+    drums = y.mean(1)
+    duration = float(report.get("duration_seconds") or len(drums) / sr)
+    rh = rhythm.analyze(None, drums, sr)
+    meter, steady = rh["meter"], rh["steady_tempo"]
+    grid = steady and rh["method"] == "grid"
+    first_db = float(rh["downbeats"][0])
+    if grid:
+        bar = meter * 60.0 / rh["bpm"]
+        while first_db - bar >= 0:
+            first_db -= bar
+    sc = click.song_click(rh["beats"], rh["downbeats"], rh["bpm"], meter, grid, duration, 44100)
+    d = out_dir / "click"
+    d.mkdir(parents=True, exist_ok=True)
+    flac = d / f"click_v{click.CLICK_VERSION}.flac"
+    data = sc.T
+    peak = float(np.abs(data).max()) if data.size else 0.0
+    if peak > 0.999:
+        data = data * (0.999 / peak)
+    sf.write(str(flac), data, 44100, subtype="PCM_24")
+    mp3, m4a = flac.with_suffix(".mp3"), flac.with_suffix(".m4a")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(flac), "-b:a", "192k", str(mp3)], check=True, timeout=600)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(flac), "-c:a", "aac", "-b:a", "64k",
+                    "-movflags", "+faststart", str(m4a)], check=True, timeout=600)
+    for z in out_dir.glob("*.zip"):                 # downloads made with the old click
+        z.unlink(missing_ok=True)
+    rel = lambda p: str(p.relative_to(out_dir))
+    return {
+        "bpm": round(rh["bpm"], 2), "bpm_half": rh["bpm_half"], "bpm_double": rh["bpm_double"],
+        "time_signature": "6/8" if meter == 2 else f"{meter}/4", "steady_tempo": steady,
+        "tempo_drift_ms": rh["tempo_drift_ms"], "first_downbeat": round(first_db, 3),
+        "beat_tracker": rh["method"], "meter": meter, "click_v": click.CLICK_VERSION,
+        "beats": [round(float(b), 3) for b in rh["beats"]],
+        "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
+        "files": {**files, "click_song": rel(flac), "click_song_mp3": rel(mp3), "click_song_play": rel(m4a)},
+    }

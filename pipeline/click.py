@@ -1,16 +1,24 @@
 """Click track generation (accented downbeats, count-in)."""
 import numpy as np
 
+CLICK_VERSION = 2      # 2: tempo and beats from the drums themselves, locked to the drummer
 
-def _tick(sr, freq, length=0.035, gain=0.8):
+
+def _tick(sr, freq, length=0.045, gain=0.8):
+    """A short woodblock-like tick: a sharp attack that cuts through a full band, two partials
+    for body, and a quick decay so it never smears into the next beat."""
     t = np.arange(int(length * sr)) / sr
-    env = np.exp(-t * 90)
-    return (gain * env * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+    body = np.sin(2 * np.pi * freq * t) + 0.35 * np.sin(2 * np.pi * freq * 2.76 * t) * np.exp(-t * 60)
+    env = np.exp(-t * 75) * np.minimum(1.0, t * sr / 24)            # 0.5 ms fade-in: no pop
+    rng = np.random.default_rng(int(freq))
+    attack = rng.standard_normal(len(t)) * np.exp(-t * 900) * 0.25
+    x = (body * env + attack) / 1.35
+    return (gain * x).astype(np.float32)
 
 
 def render_click(times, accents, n_samples, sr):
     """Place ticks at `times` (seconds). accents[i] True = bar start (higher pitch)."""
-    hi, lo = _tick(sr, 2000, gain=0.9), _tick(sr, 1200, gain=0.6)
+    hi, lo = _tick(sr, 1760, gain=0.9), _tick(sr, 1175, gain=0.6)   # bar start higher and louder
     out = np.zeros(n_samples, np.float32)
     for t, acc in zip(times, accents):
         s = int(round(t * sr))

@@ -24,9 +24,10 @@ const LOOP_BARS = [2, 4, 8];
 const SPEEDS = { min: 0.5, max: 1.5, step: 0.05 };
 const KEY_RANGE = 6;
 
-export default function MixerView({ song, parts, wide, onDownload, busy, exportOpen, setExportOpen, zipUrl, basic = false, onUnlock }:
+export default function MixerView({ song, parts, wide, onDownload, busy, exportOpen, setExportOpen, zipUrl, basic = false, onUnlock, onSongUpdate }:
   { song: Song; parts: Part[]; wide: boolean; onDownload: (p: Part) => void; busy: string | null;
-    exportOpen: boolean; setExportOpen: (o: boolean) => void; zipUrl?: string; basic?: boolean; onUnlock?: () => void }) {
+    exportOpen: boolean; setExportOpen: (o: boolean) => void; zipUrl?: string; basic?: boolean; onUnlock?: () => void;
+    onSongUpdate?: (job: any) => void }) {
   const mixer = useRef<Mixer | null>(null);
   const [st, setSt] = useState<MixState>({ ready: false, playing: false, buffering: false, loading: 0, time: 0, duration: song.duration, counting: 0 });
   const [vol, setVol] = useState<Record<string, number>>(() => Object.fromEntries(parts.map((p) => [p.key, p.startGain ?? 0.85])));
@@ -74,10 +75,30 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
     url: n !== 0 && pitched.current[n]?.[`stem_${p.key}_play`] ? fileUrl(pitched.current[n][`stem_${p.key}_play`]) : p.url,
   })), [parts, effGain]);
   // when the song opens, the server quietly gets one key up and one down ready (paid songs only)
+  // a song made before the better metronome gets a new click from its drums: check back and swap it in
   useEffect(() => {
     if (basic) return;
-    api(`/api/jobs/${song.id}/warm`, { method: "POST" }).catch(() => {});
-  }, [song.id, basic]);
+    let stop = false;
+    api(`/api/jobs/${song.id}/warm`, { method: "POST" }).then(async (r: any) => {
+      if (r?.click !== "redoing") return;
+      for (let i = 0; i < 40 && !stop; i++) {
+        await new Promise((res) => setTimeout(res, 4000));
+        if (stop) return;
+        try {
+          const j = await api(`/api/jobs/${song.id}`);
+          if ((j?.report?.click_v ?? 0) !== 0) { onSongUpdate?.(j); return; }
+        } catch {}
+      }
+    }).catch(() => {});
+    return () => { stop = true; };
+  }, [song.id, basic]); // eslint-disable-line react-hooks/exhaustive-deps
+  const clickUrl = parts.find((p) => p.key === "click")?.url;
+  const firstClick = useRef(clickUrl);
+  useEffect(() => {
+    if (clickUrl === firstClick.current) return;
+    firstClick.current = clickUrl;
+    mixer.current?.swap(tracksFor(heard));          // same place in the song, new click
+  }, [clickUrl]); // eslint-disable-line react-hooks/exhaustive-deps
   const keyTicket = useRef(0);
   const keyTimer = useRef<any>(null);
   useEffect(() => () => { keyTicket.current++; clearTimeout(keyTimer.current); }, []);

@@ -208,6 +208,7 @@ export default function JobScreen() {
                 ...(u.click_song_mp3 ? [{ key: "click", color: STEM.click.color, url: fileUrl(u.click_song_play || u.click_song_mp3), title: STEM.click.title,
                   note: "A click on every beat, in time with the song", startGain: 0.8, startMuted: true }] : []),
               ]}
+              onSongUpdate={setJob}
               onDownload={(p) => save(p.key, p.key === "click" ? u.click_song_mp3 : u[`stem_${p.key}_mp3`], `${title} - ${p.title}.mp3`)} />
           </View>
 

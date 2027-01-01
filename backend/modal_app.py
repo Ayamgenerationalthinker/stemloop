@@ -66,7 +66,8 @@ render_image = (
     modal.Image.debian_slim(python_version="3.13")
     .apt_install("ffmpeg", "rubberband-cli")
     .run_commands("rubberband --version")
-    .pip_install("numpy", "soundfile", "fastapi[standard]")
+    .pip_install("numpy", "soundfile", "fastapi[standard]",
+                 "librosa==1.1.0", "scipy", "soxr")    # songs made before the better metronome get a new click here
     .env({"STEMLOOP_RENDER_CPUS": str(RENDER_CPUS)})
     .add_local_python_source("pipeline", "backend")
 )

@@ -138,7 +138,9 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
             first_db -= bar_len
 
     progress("making the click", 80)
-    sc = click.song_click(rh["beats"], rh["downbeats"], bpm, meter, steady, duration, SR)
+    # an exact grid (a song played to a click) is drawn from the tempo; anything else clicks on the
+    # beats found in the drums, which already follow the band evenly
+    sc = click.song_click(rh["beats"], rh["downbeats"], bpm, meter, steady and rh["method"] == "grid", duration, SR)
     if not basic:
         files["click_song"] = save_wav(out / "click" / "click.flac", sc)
         files["click_song_mp3"] = save_mp3_preview(files["click_song"], "192k")
@@ -158,7 +160,7 @@ def process(song_path, out_dir, stems=None, quality="high", progress=lambda stag
         "bpm": round(bpm, 2), "bpm_half": rh["bpm_half"], "bpm_double": rh["bpm_double"],
         "time_signature": "6/8" if meter == 2 else f"{meter}/4", "steady_tempo": steady,
         "tempo_drift_ms": rh["tempo_drift_ms"], "first_downbeat": round(first_db, 3),
-        "beat_tracker": rh["method"], "stem_levels": presence, "stem_peaks": stem_peaks,
+        "beat_tracker": rh["method"], "click_v": click.CLICK_VERSION, "stem_levels": presence, "stem_peaks": stem_peaks,
         "key": key["key"] if key else None, "key_confidence": key["confidence"] if key else None,
         "beats": [round(float(b), 3) for b in rh["beats"]], "downbeats": [round(float(b), 3) for b in rh["downbeats"]],
         "meter": meter, "chords": chords, "sections": [] if basic else sections, "tier": "basic" if basic else "full",

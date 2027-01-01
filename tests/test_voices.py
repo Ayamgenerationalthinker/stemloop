@@ -120,3 +120,61 @@ def test_key_change_made_before_the_split_covers_lead_and_backing(tmp_path, monk
     assert f"{jid}:pitch:+2" not in store                 # the old key change is forgotten...
     again = run_render(tmp_path, store, "pitch", jid, {"semitones": 2, "key": f"{jid}:pitch:+2", "neighbours": False})
     assert {"stem_lead_play", "stem_backing_play", "stem_bass_play"} <= set(again["urls"])   # ...and redone with them
+
+
+
+def sung(f0, dur=5.0, formants=((700, 90), (1200, 110), (2600, 160), (3300, 200))):
+    """A sung vowel from a voice model (glottal pulses through the throat's resonances in a row),
+    with vibrato. Returns the sound and its filter, to know exactly how this singer sounds at any pitch."""
+    t = np.arange(int(dur * SR)) / SR
+    ph = np.cumsum(f0 * (1 + 0.01 * np.sin(2 * np.pi * 5.5 * t))) / SR
+    src = np.zeros_like(t)
+    src[np.where(np.diff(np.floor(ph)) > 0)[0]] = 1
+    src = S.lfilter([1], [1, -0.98], src)
+    y = src
+    for fc, bw in formants:
+        r, th = np.exp(-np.pi * bw / SR), 2 * np.pi * fc / SR
+        y = S.lfilter([1 - r], [1, -2 * r * np.cos(th), r * r], y)
+
+    def H(f):
+        z, h = np.exp(1j * 2 * np.pi * f / SR), 1 / (1 - 0.98 * np.exp(-1j * 2 * np.pi * f / SR))
+        for fc, bw in formants:
+            r, th = np.exp(-np.pi * bw / SR), 2 * np.pi * fc / SR
+            h = h * (1 - r) / (1 - 2 * r * np.cos(th) / z + r * r / z ** 2)
+        return 20 * np.log10(np.abs(h))
+    return (y / np.abs(y).max() * 0.5).astype(np.float32), H
+
+
+def singer_error(y, f0, H):
+    """How far the harmonics are from the same singer at pitch f0 (dB, level-independent)."""
+    rows = []
+    for a in range(SR, len(y) - 4096 - SR, 2048):
+        spec = np.abs(np.fft.rfft(y[a:a + 4096] * np.hanning(4096)))
+        f = np.fft.rfftfreq(4096, 1 / SR)
+        rows.append([20 * np.log10(spec[(f > k * f0 * 0.95) & (f < k * f0 * 1.05)].max() + 1e-9)
+                     for k in range(1, int(4000 / f0) + 1)])
+    h = np.median(rows, 0)
+    ideal = H(np.arange(1, len(h) + 1) * f0)
+    return float(np.mean(np.abs((h - h.mean()) - (ideal - ideal.mean()))))
+
+
+@pytest.mark.parametrize("f0,semis", [(350, -3), (350, -5), (250, -4), (450, -2)])
+def test_key_down_keeps_the_singer(f0, semis):
+    """Lower keys: the same singer singing lower, not a darker, different voice."""
+    x, H = sung(f0)
+    X = np.stack([x, x])
+    target = f0 * 2 ** (semis / 12)
+    plain = singer_error(render._rubberband(X, SR, semis, True).mean(0), target, H)
+    singer_y = render._rubberband(X, SR, semis, "singer").mean(0)
+    singer = singer_error(singer_y, target, H)
+    assert singer < plain - 1.0 and singer < 5.0, (plain, singer)
+    plain_y = render._rubberband(X, SR, semis, True).mean(0)
+    assert abs(20 * np.log10(np.sqrt((singer_y ** 2).mean()) / np.sqrt((plain_y ** 2).mean()))) < 0.5
+
+
+def test_old_key_changes_are_made_again(tmp_path):
+    """Key changes made before a sound improvement are redone when next asked for."""
+    from backend.webapp import _current
+    assert not _current({"status": "done", "urls": {}})                         # made the old way
+    assert _current({"status": "done", "urls": {}, "v": render.PITCH_VERSION})
+    assert render.pitch_dir(tmp_path, 2).parts[-2:] == (f"v{render.PITCH_VERSION}", "+2")

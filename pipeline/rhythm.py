@@ -147,8 +147,8 @@ def refine_grid(beats, y, sr):
     k0 = int(np.ceil((beats[0] - 0.05 - offset) / P))
     k1 = int(np.floor((beats[-1] + 0.05 - offset) / P))
     grid = offset + P * np.arange(k0, k1 + 1)
-    # steadiness: does every 32-beat stretch sit on the same grid? (offset of each stretch in ms)
-    w = 32 * P
+    # steadiness: does every 8-beat stretch sit on the same grid? (offset of each stretch in ms)
+    w = 8 * P
     offs = []
     for a in np.arange(t[0], t[-1] - w / 2, w):
         mm = (t >= a) & (t < a + w)
@@ -159,39 +159,58 @@ def refine_grid(beats, y, sr):
     # ignore the worst 10% (intros, endings, breakdowns)
     kept = np.sort(offs)[: max(1, int(np.ceil(len(offs) * 0.9)))]
     drift_ms = float(np.sqrt(np.mean(kept ** 2)))
-    consistency = 1.0 if kept.max() < 30 else 0.0
+    consistency = 1.0 if kept.max() < 25 else 0.0
     return (grid if consistency > 0.9 else None), P, drift_ms
 
 
 def analyze(path, drums, sr, harmonic=None, bass=None):
     """Tempo, beats and bars.
 
-    1. Fit an exact tempo grid to the drum hits. Most church/studio songs are played to
-       a click, and this is the most precise method (and handles swing / triplet feel).
-    2. Only if the tempo really drifts (live band) use the neural tracker, which follows
-       the band's timing beat by beat.
+    1. The tempo comes from the drums themselves (beatlock): the beat length at which the kicks
+       and snares pile up. Trackers often get African gospel grooves wrong (90 BPM heard as 120).
+    2. If the song keeps an exact tempo (played to a click), fit an exact grid to the drum hits:
+       the most precise click there is.
+    3. Otherwise (a live band) the beats follow the drummer's hits through the song, held to an
+       even pulse. The neural tracker, when installed, only helps choose half or double time and
+       where each bar starts.
     """
-    method = "grid"
-    grid = None
-    oenv = librosa.onset.onset_strength(y=drums, sr=sr, hop_length=HOP, aggregate=np.median)
-    _, beats = librosa.beat.beat_track(onset_envelope=oenv, sr=sr, hop_length=HOP, units="time", tightness=120)
-    beats = np.asarray(beats, float)
-    if len(beats) < 8:
+    from . import beatlock
+    duration = len(drums) / sr
+    env, dt = beatlock.drum_env(drums, sr)
+    if env.sum() <= 0:
         raise ValueError("Could not find a steady beat in this song.")
-    grid, _, grid_drift = refine_grid(beats, drums, sr)
-    res = _beat_this(path) if grid is None else None
+    P = beatlock.best_period(env, dt)
+    # where the drums play: the stretch an exact grid must fit
+    sm = np.convolve(env, np.ones(int(2 / dt)) / int(2 / dt), mode="same")
+    on = np.where(sm > 0.15 * sm.max())[0]
+    seed = np.arange(on[0] * dt, on[-1] * dt, P) if len(on) else np.arange(0, duration, P)
+    if len(seed) < 8:
+        raise ValueError("Could not find a steady beat in this song.")
+    grid, _, grid_drift = refine_grid(seed, drums, sr)
     if grid is not None:
+        method = "grid"
+        grid = beatlock.align(grid, env, dt)
         meter, downbeats, beats = _choose_downbeats(grid, drums, sr, harmonic, bass)
-    elif res is not None:
-        method = "beat_this"
-        beats, downbeats = res
-        counts = [np.sum((beats >= a - 0.02) & (beats < b - 0.02)) for a, b in zip(downbeats[:-1], downbeats[1:])]
-        meter = int(np.median(counts)) if counts else 4
-        if meter not in (2, 3, 4, 6):
-            meter = 4
     else:
-        method = "tracker"
-        meter, downbeats, beats = _choose_downbeats(beats, drums, sr, harmonic, bass)
+        method = "drums"
+        res = _beat_this(path)
+        hint = 60.0 / float(np.median(np.diff(res[0]))) if res is not None else None
+        if hint:
+            P = beatlock.best_period(env, dt, hint)
+        beats = beatlock.settle(beatlock.track(env, dt, P, duration), env, dt)
+        beats = beats[(beats >= 0) & (beats < duration)]
+        if hint and abs(np.log2((60.0 / P) / hint)) < 0.04:
+            # same tempo as the neural tracker: take its bar starts, kept regular
+            nb, nd = res
+            counts = [np.sum((nb >= x - 0.02) & (nb < y - 0.02)) for x, y in zip(nd[:-1], nd[1:])]
+            meter = int(np.median(counts)) if counts else 4
+            meter = meter if meter in (2, 3, 4, 6) else 4
+            j = np.clip(np.searchsorted(beats, nd), 1, len(beats) - 1)
+            j = np.where(np.abs(beats[j - 1] - nd) < np.abs(beats[j] - nd), j - 1, j)
+            phase = int(np.argmax(np.bincount(j % meter, minlength=meter)))
+            downbeats = beats[phase::meter]
+        else:
+            meter, downbeats, beats = _choose_downbeats(beats, drums, sr, harmonic, bass)
 
     ibi = np.diff(beats)
     med = float(np.median(ibi))

@@ -83,7 +83,14 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
             return result
         if kind == "pitch":
             made = render.render_pitch(out, files, params["semitones"])
-            result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()}}
+            result = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()},
+                      "v": render.PITCH_VERSION}
+        elif kind == "click":
+            fields = render.remake_click(out, job["report"])
+            job = dict(store[job_id])
+            job["report"] = {**job["report"], **(fields or {"click_v": -1})}   # -1: nothing to redo
+            store[job_id] = job
+            result = {"status": "done"}
         elif kind == "voices":
             made = render.render_voices(out, files)
             job = dict(store[job_id])                 # the song now has lead and backing vocals for good
@@ -109,6 +116,13 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
     return result
 
 
+def _current(rec):
+    """A finished key change made with today's sound (older ones are made again when next used,
+    so every song gets the better voice)."""
+    from .render import PITCH_VERSION
+    return bool(rec) and rec.get("status") == "done" and rec.get("v") == PITCH_VERSION
+
+
 def _forget(store, key):
     try:
         del store[key]
@@ -125,7 +139,7 @@ def _warm_neighbours(data_dir, store, job_id, n, commit=_nop):
             continue
         key = f"{job_id}:pitch:{m:+d}"
         rec = store.get(key)
-        if rec and (rec["status"] == "done" or (rec["status"] == "working" and time.time() - rec["updated"] < 15 * 60)):
+        if rec and (_current(rec) or (rec["status"] == "working" and time.time() - rec["updated"] < 15 * 60)):
             continue
         store[key] = {"status": "working", "updated": time.time()}
         try:
@@ -133,7 +147,7 @@ def _warm_neighbours(data_dir, store, job_id, n, commit=_nop):
             made = render.render_pitch(job_dir(data_dir, job_id) / "out", files, m)
             commit()
             store[key] = {"status": "done", "urls": {k: f"/files/{job_id}/{v}" for k, v in made.items()},
-                          "updated": time.time()}
+                          "v": render.PITCH_VERSION, "updated": time.time()}
         except Exception:
             print("warming key failed", job_id, m, traceback.format_exc())
             _forget(store, key)
@@ -575,7 +589,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     def task(key, kind, job_id, params):
         """Start a render unless it's done or already running; return its record."""
         rec = store.get(key)
-        if rec and (rec["status"] == "done" or (rec["status"] == "working" and time.time() - rec["updated"] < 15 * 60)):
+        done = _current(rec) if kind == "pitch" else bool(rec) and rec["status"] == "done"
+        if rec and (done or (rec["status"] == "working" and time.time() - rec["updated"] < 15 * 60)):
             return rec
         rec = {"status": "working", "updated": time.time()}
         store[key] = rec
@@ -594,7 +609,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         return store.get(key) or rec
 
     def public_task(rec):
-        return {k: v for k, v in rec.items() if k != "updated"}
+        return {k: v for k, v in rec.items() if k not in ("updated", "v")}
 
     @app.post("/api/jobs/{job_id}/pitch")
     def pitch_start(job_id: str, body: dict, request: Request):
@@ -620,15 +635,22 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         plays at once. Quiet: never an error for the person, never counted as a key change."""
         user = need_user(request)
         job = done_job(job_id)
+        rep = job.get("report") or {}
+        extra = {}
+        if "click_v" not in rep and "click_song_play" in (rep.get("files") or {}):
+            # made before the better metronome: redo its click from its drums (CPU, seconds); the
+            # app checks back and swaps the new click in
+            if task(f"{job_id}:click", "click", job_id, {}).get("status") != "error":
+                extra = {"click": "redoing"}
         if job.get("paid_with") not in ("pass", "credit"):
-            return {"status": "skipped"}                  # keys ready in advance: Unlimited songs only
-        if all((store.get(f"{job_id}:pitch:{m:+d}") or {}).get("status") == "done" for m in (1, -1)):
-            return {"status": "done"}
+            return {"status": "skipped", **extra}          # keys ready in advance: Unlimited songs only
+        if all(_current(store.get(f"{job_id}:pitch:{m:+d}")) for m in (1, -1)):
+            return {"status": "done", **extra}
         day = f"warms:{user['id']}:{time.strftime('%Y-%m-%d', time.gmtime())}"
         if store.get(day, 0) >= 60:
-            return {"status": "skipped"}
+            return {"status": "skipped", **extra}
         store[day] = store.get(day, 0) + 1
-        return public_task(task(f"{job_id}:warm", "warm", job_id, {}))
+        return {**public_task(task(f"{job_id}:warm", "warm", job_id, {})), **extra}
 
     @app.get("/api/jobs/{job_id}/pitch/{n}")
     def pitch_status(job_id: str, n: int):

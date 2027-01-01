@@ -198,6 +198,26 @@ def test_key_change_and_mix_download(tmp_path):
     assert c.get(f"/api/jobs/{jid}/export/{e['id']}").json()["status"] == "done"
     assert c.post(f"/api/jobs/{jid}/export", json={**body, "speed": 3}).status_code == 400
     assert c.post(f"/api/jobs/{jid}/export", json={**body, "gains": {"drums": 0}}).status_code == 400
+
+    # a key change made with an older sound is made again when asked for next
+    rec = dict(store[f"{jid}:pitch:+2"]); rec.pop("v", None); store[f"{jid}:pitch:+2"] = rec
+    n = len(calls)
+    assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()["status"] == "done" and len(calls) == n + 1
+    assert "v" not in c.get(f"/api/jobs/{jid}/pitch/2").json()
+
+    # a song made before the better metronome gets a new click from its drums when it opens
+    assert store[jid]["report"]["click_v"] >= 2
+    job = dict(store[jid]); job["report"] = {k: v for k, v in job["report"].items() if k != "click_v"}
+    store[jid] = job
+    old_click = c.get(f"/api/jobs/{jid}").json()["urls"]["click_song_play"]
+    c.post(f"/api/jobs/{jid}/warm")
+    assert "click" in calls
+    j2 = c.get(f"/api/jobs/{jid}").json()
+    assert j2["report"]["click_v"] >= 2 and j2["urls"]["click_song_play"] != old_click
+    assert c.get(j2["urls"]["click_song_play"]).status_code == 200
+    n = len(calls)
+    c.post(f"/api/jobs/{jid}/warm")
+    assert "click" not in calls[n:]                           # only once
     # signed out: no renders
     c.headers.pop("authorization")
     assert c.post(f"/api/jobs/{jid}/export", json=body).status_code == 401
