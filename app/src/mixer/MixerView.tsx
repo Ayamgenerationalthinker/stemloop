@@ -11,7 +11,8 @@ import { fileUrl } from "@/api";
 import { download } from "@/download";
 import { C, F, tint } from "@/theme";
 
-export type Part = { key: string; title: string; note: string; color: string; url: string; peaks?: number[]; startGain?: number };
+export type Part = { key: string; title: string; note: string; color: string; url: string; peaks?: number[]; startGain?: number;
+  startMuted?: boolean };   // at a normal volume but muted: one tap (M or the Metronome button) turns it on
 type Song = { id: string; title: string; duration: number; bpm: number; meter: number; key?: string | null;
   downbeats: number[]; chords: [number, number, string][]; sections?: Section[] };
 export type Section = { start: number; end: number; name: string; kind: string };
@@ -29,7 +30,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
   const mixer = useRef<Mixer | null>(null);
   const [st, setSt] = useState<MixState>({ ready: false, playing: false, buffering: false, loading: 0, time: 0, duration: song.duration, counting: 0 });
   const [vol, setVol] = useState<Record<string, number>>(() => Object.fromEntries(parts.map((p) => [p.key, p.startGain ?? 0.85])));
-  const [mute, setMute] = useState<Record<string, boolean>>({});
+  const [mute, setMute] = useState<Record<string, boolean>>(() => Object.fromEntries(parts.filter((p) => p.startMuted).map((p) => [p.key, true])));
   const [solo, setSolo] = useState<Record<string, boolean>>({});
   const [loopBars, setLoopBars] = useState<number | null>(null);
   const [loopStart, setLoopStart] = useState(0);
@@ -49,22 +50,29 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
 
   // ---------- the engine
   useEffect(() => {
-    const m = new Mixer(parts.map((p) => ({ key: p.key, url: p.url, gain: p.startGain ?? 0.85 })), song.duration);
+    const m = new Mixer(parts.map((p) => ({ key: p.key, url: p.url, gain: p.startMuted ? 0 : p.startGain ?? 0.85 })), song.duration);
     m.onChange = setSt;
     mixer.current = m;
     return () => { m.dispose(); mixer.current = null; };
   }, [song.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const anySolo = Object.values(solo).some(Boolean);
-  const effGain = useCallback((k: string) => (mute[k] || (anySolo && !solo[k]) ? 0 : vol[k] * vol[k]), [mute, solo, anySolo, vol]);
+  // the metronome keeps playing when you solo a part (practise the bass with the click); only its own M stops it
+  const effGain = useCallback((k: string) => (mute[k] || (anySolo && !solo[k] && k !== "click") ? 0 : vol[k] * vol[k]), [mute, solo, anySolo, vol]);
+  const hasClick = parts.some((p) => p.key === "click");
+  const clickOn = hasClick && !mute.click && (vol.click ?? 0) > 0.001;
+  const setClick = (on: boolean) => {
+    setMute((x) => ({ ...x, click: !on }));
+    if (on && (vol.click ?? 0) <= 0.001) setVol((x) => ({ ...x, click: 0.8 }));
+  };
   useEffect(() => { for (const p of parts) mixer.current?.setGain(p.key, effGain(p.key)); }, [effGain, parts]);
   useEffect(() => { mixer.current?.setRate(speed); }, [speed]);
 
   // ---------- key change: the server renders every part in the new key once, then it's instant
   const tracksFor = useCallback((n: number) => parts.map((p) => ({
-    key: p.key, gain: p.startGain ?? 0.85,
+    key: p.key, gain: effGain(p.key),
     url: n !== 0 && pitched.current[n]?.[`stem_${p.key}_play`] ? fileUrl(pitched.current[n][`stem_${p.key}_play`]) : p.url,
-  })), [parts]);
+  })), [parts, effGain]);
   // when the song opens, the server quietly gets one key up and one down ready (paid songs only)
   useEffect(() => {
     if (basic) return;
@@ -114,6 +122,15 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
   useEffect(() => { mixer.current?.setLoop(range); }, [range?.[0], range?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps
   const barIndexAt = (t: number) => { let i = 0; while (i + 1 < bars.length && bars[i + 1] <= t) i++; return i; };
   const loopOff = () => { setLoopBars(null); setCustom(null); setCustomName(null); setPointA(null); };
+  // your saved loops for this song, kept on this device (like Moises' "My loops")
+  const loopsKey = `tunewell:loops:${song.id}`;
+  const [saved, setSaved] = useState<{ name: string; a: number; b: number }[]>(() => {
+    try { return JSON.parse((typeof localStorage !== "undefined" && localStorage.getItem(loopsKey)) || "[]"); } catch { return []; }
+  });
+  const keepLoops = (next: { name: string; a: number; b: number }[]) => {
+    setSaved(next);
+    try { if (typeof localStorage !== "undefined") localStorage.setItem(loopsKey, JSON.stringify(next)); } catch {}
+  };
   const loopPart = (s: Section) => {
     if (customName === s.name) return loopOff();
     setLoopBars(null); setPointA(null); setCustom([s.start, s.end]); setCustomName(s.name);
@@ -176,6 +193,16 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
               opacity: pressed ? 0.85 : 1 })}>
             {busyPlay ? <ActivityIndicator color="#fff" /> : st.playing || st.counting ? <PauseIcon color="#fff" /> : <PlayIcon color="#fff" />}
           </Pressable>
+          <View style={{ gap: 6 }}>
+            {[[-5, "−5s", "Back 5 seconds"], [5, "+5s", "Forward 5 seconds"]].map(([dt, label, a11y]) => (
+              <Pressable key={String(dt)} onPress={() => mixer.current?.seek(Math.max(0, Math.min(d, st.time + (dt as number))))}
+                accessibilityRole="button" accessibilityLabel={a11y as string}
+                style={({ pressed }) => ({ height: 27, paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, borderColor: C.cardLine,
+                  alignItems: "center", justifyContent: "center", opacity: pressed ? 0.7 : 1 })}>
+                <Text style={{ fontFamily: F.semibold, fontSize: 12, color: "#fff" }}>{label as string}</Text>
+              </Pressable>
+            ))}
+          </View>
           <View style={{ flex: 1 }}>
             {st.buffering ? (
               <Text accessibilityLiveRegion="polite" style={{ fontFamily: F.bold, fontSize: 20, color: "#fff", letterSpacing: -0.3 }}>
@@ -263,6 +290,21 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
             </View>
           ) : null}
         </View>}
+        {!basic && (saved.length || (range && !saved.some((x) => Math.abs(x.a - range[0]) < 0.05 && Math.abs(x.b - range[1]) < 0.05))) ? (
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <Text style={{ fontFamily: F.semibold, fontSize: 13, color: C.cardMuted, marginRight: 2 }}>My loops</Text>
+            {saved.map((x, i) => (
+              <Chip key={i} on={customName === x.name} label={x.name} a11y={`Repeat ${x.name}, ${fmt(x.a)} to ${fmt(x.b)}`}
+                onPress={() => { if (customName === x.name) { loopOff(); return; }
+                  setLoopBars(null); setPointA(null); setCustom([x.a, x.b]); setCustomName(x.name); mixer.current?.seek(x.a); }} />
+            ))}
+            {range && !saved.some((x) => Math.abs(x.a - range[0]) < 0.05 && Math.abs(x.b - range[1]) < 0.05) ? (
+              <Chip label="+ Save this loop" a11y="Save this loop for this song"
+                onPress={() => keepLoops([...saved, { name: `Loop ${saved.length + 1}`, a: range[0], b: range[1] }].slice(-8))} />
+            ) : null}
+            {saved.length ? <Chip label="Clear" a11y="Remove my saved loops for this song" onPress={() => { keepLoops([]); if (customName?.startsWith("Loop ")) loopOff(); }} /> : null}
+          </View>
+        ) : null}
         {pointA !== null ? (
           <Text accessibilityLiveRegion="polite" style={{ marginTop: -4, fontFamily: F.regular, fontSize: 12, color: C.cardMuted }}>
             {`Start marked at ${fmt(pointA)}. Play on and tap Set B where the loop should end.`}
@@ -291,15 +333,24 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
             onReset={() => changeKey(0)} />
         </View>
         <View style={{ flexDirection: "row", gap: 10, flex: wide ? 1 : undefined }}>
+          {hasClick ? (
+            <Pressable onPress={() => setClick(!clickOn)} accessibilityRole="switch" accessibilityState={{ checked: clickOn }}
+              accessibilityLabel="Metronome"
+              style={({ pressed }) => ({ width: wide ? 110 : 92, borderRadius: 18, borderWidth: 1, borderColor: clickOn ? C.ink : C.line,
+                backgroundColor: clickOn ? C.ink : "transparent", padding: 12, gap: 8, opacity: pressed ? 0.85 : 1 })}>
+              <Text style={{ fontFamily: F.semibold, fontSize: 12, color: clickOn ? "rgba(255,255,255,0.7)" : C.muted }}>Metronome</Text>
+              <Text style={{ fontFamily: F.bold, fontSize: 16, color: clickOn ? "#fff" : C.ink }}>{clickOn ? "On" : "Off"}</Text>
+            </Pressable>
+          ) : null}
           <View style={{ flex: 1, borderRadius: 18, borderWidth: 1, borderColor: C.line, padding: 12, gap: 8 }}>
-            <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted }}>Count-in</Text>
+            <Text style={{ fontFamily: F.semibold, fontSize: 12, color: C.muted }}>{wide ? "Count-in" : "Count-in, bars"}</Text>
             <View style={{ flexDirection: "row", gap: 6 }} accessibilityRole="radiogroup">
               {[0, 1, 2].map((n) => (
                 <Pressable key={n} onPress={() => setCountBars(n)} accessibilityRole="radio" accessibilityState={{ checked: countBars === n }}
                   accessibilityLabel={n ? `Count-in ${n} bar${n > 1 ? "s" : ""}` : "No count-in"}
                   style={{ flex: 1, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center",
                     backgroundColor: countBars === n ? C.ink : C.chip }}>
-                  <Text style={{ fontFamily: F.semibold, fontSize: 13, color: countBars === n ? "#fff" : C.ink }}>{n ? `${n} bar${n > 1 ? "s" : ""}` : "Off"}</Text>
+                  <Text style={{ fontFamily: F.semibold, fontSize: 13, color: countBars === n ? "#fff" : C.ink }}>{n ? (wide ? `${n} bar${n > 1 ? "s" : ""}` : `${n}`) : "Off"}</Text>
                 </Pressable>
               ))}
             </View>

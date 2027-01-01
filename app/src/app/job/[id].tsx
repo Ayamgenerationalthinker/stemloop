@@ -206,7 +206,7 @@ export default function JobScreen() {
                   note: k === "other" && (u.stem_piano_mp3 || u.stem_guitar_mp3) ? "Horns, strings, pads and the rest" : STEM[k].note,
                 })),
                 ...(u.click_song_mp3 ? [{ key: "click", color: STEM.click.color, url: fileUrl(u.click_song_play || u.click_song_mp3), title: STEM.click.title,
-                  note: "A click on every beat, in time with the song", startGain: 0 }] : []),
+                  note: "A click on every beat, in time with the song", startGain: 0.8, startMuted: true }] : []),
               ]}
               onDownload={(p) => save(p.key, p.key === "click" ? u.click_song_mp3 : u[`stem_${p.key}_mp3`], `${title} - ${p.title}.mp3`)} />
           </View>
