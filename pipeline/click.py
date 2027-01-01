@@ -1,31 +1,37 @@
 """Click track generation (accented downbeats, count-in)."""
 import numpy as np
 
-CLICK_VERSION = 3      # 2: beats locked to the drummer; 3: a Moises-style click sound (keep backend/webapp.py in step)
+CLICK_VERSION = 4      # 2: beats locked to the drummer; 3-4: Moises's click sound (keep backend/webapp.py in step)
 
 
-def _tick(sr, freq, length=0.03, gain=0.8):
-    """A practice-app click (the kind Moises and DAWs use): a short, dry, bright electronic tick
-    with a hard edge and almost no tail, so it is sharp in time and never muddies the band."""
-    t = np.arange(int(length * sr)) / sr
-    tone = np.sin(2 * np.pi * freq * t) * np.exp(-t / 0.0045)
-    edge = np.random.default_rng(int(freq)).standard_normal(len(t)) * np.exp(-t / 0.0006) * 0.35
-    edge = np.convolve(edge, np.ones(3) / 3, "same")               # take the hiss off the edge
-    x = (tone + edge) * np.minimum(1.0, t * sr / 8)                  # ~0.2 ms rise: crisp, no pop
+def _tick(sr, freq=1240.0, gain=0.8):
+    """The click practice apps like Moises use, matched to a recording of Moises's metronome: a
+    short, smooth, almost pure tone at about 1240 Hz (a faint third harmonic 22 dB down), rising
+    over ~5 ms and gone ~10 ms after its peak. The same click on every beat."""
+    rise, fall = 0.0029, 0.0039                      # Gaussian widths (s) before and after the peak
+    t0 = 3.2 * rise
+    t = np.arange(int((t0 + 4 * fall) * sr)) / sr
+    env = np.where(t < t0, np.exp(-0.5 * ((t - t0) / rise) ** 2), np.exp(-0.5 * ((t - t0) / fall) ** 2))
+    ph = 2 * np.pi * freq * (t - t0)
+    x = (np.sin(ph) + 0.08 * np.sin(3 * ph)) * env
     return (gain * x / np.abs(x).max()).astype(np.float32)
 
 
+TICK_LEAD = 3.2 * 0.0029           # the tick's peak comes this long after it starts: start it early
+
+
 def render_click(times, accents, n_samples, sr):
-    """Place ticks at `times` (seconds). accents[i] True = bar start (higher pitch)."""
-    hi, lo = _tick(sr, 1900, gain=0.9), _tick(sr, 1350, gain=0.7)   # bar start higher and a little louder
+    """Place ticks at `times` (seconds), each tick's peak on its beat. accents[i] True = bar start."""
+    hi = lo = _tick(sr)                  # like Moises: the same click on every beat
     out = np.zeros(n_samples, np.float32)
     for t, acc in zip(times, accents):
-        s = int(round(t * sr))
-        if s < 0 or s >= n_samples:
-            continue
+        s = int(round((t - TICK_LEAD) * sr))
         tk = hi if acc else lo
+        if s >= n_samples or s + len(tk) <= 0:
+            continue
+        a = max(0, -s)
         e = min(n_samples, s + len(tk))
-        out[s:e] += tk[: e - s]
+        out[s + a:e] += tk[a: e - s]
     return np.stack([out, out])
 
 

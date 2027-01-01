@@ -66,7 +66,7 @@ def budget_left(store, free):
 # Key change is hidden in the app for now: don't spend machine time making keys nobody can pick.
 def keys_ready_in_advance():
     return os.environ.get("TUNEWELL_KEYS", "") == "on"
-CLICK_VERSION = 3          # same as pipeline/click.py (the web server doesn't load the pipeline)
+CLICK_VERSION = 4          # same as pipeline/click.py (the web server doesn't load the pipeline)
 
 
 def job_dir(data_dir, job_id):
