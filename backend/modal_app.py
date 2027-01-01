@@ -120,7 +120,18 @@ def process_job(job_id: str):
                 else:
                     from pipeline.separate import merge_small_parts
                     stems = merge_small_parts(stems)
-        return process(src, out_dir, stems=stems, quality=quality, progress=progress)
+        rep = process(src, out_dir, stems=stems, quality=quality, progress=progress)
+        # songs with every part get lead and backing vocals in the same job: on the GPU it's a few
+        # seconds more here, instead of a second machine starting later when someone taps "Split"
+        if GPU and quality != "basic" and "stem_vocals" in rep.get("files", {}):
+            try:
+                from backend import render
+                progress("splitting lead and backing vocals", 96)
+                rep["files"].update(render.render_voices(Path(out_dir), rep["files"]))
+            except Exception:
+                import traceback
+                print("lead/backing split failed; the Split button stays", traceback.format_exc())
+        return rep
 
     from backend.accounts import Accounts
     refund = lambda job: Accounts(account_store()).refund_song(job["uid"], job["paid_with"]) if job.get("uid") else None

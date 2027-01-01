@@ -17,6 +17,7 @@ const STAGE_TEXT: Record<string, string> = {
   "waiting for a GPU": "Waiting to start", starting: "Getting ready", loading: "Getting ready",
   separating: "Separating the instruments", "saving stems": "Saving the stems",
   "finding the tempo": "Finding the tempo", "making the click": "Making the click track",
+  "splitting lead and backing vocals": "Splitting lead and backing vocals",
   "uploading results": "Almost done",
 };
 const STEPS = ["Separating the instruments", "Saving the stems", "Finding the tempo", "Making the click track"];
