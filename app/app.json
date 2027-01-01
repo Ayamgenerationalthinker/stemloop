@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Dwomsua",
+    "name": "Tunewell",
     "slug": "stemloop",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -31,7 +31,7 @@
       "expo-font",
       "expo-router"
     ],
-    "scheme": "dwomsua",
+    "scheme": "tunewell",
     "experiments": {
       "typedRoutes": true
     },

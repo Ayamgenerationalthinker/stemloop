@@ -1,6 +1,6 @@
 # Switching on payments (Paystack)
 
-Dwomsua takes payment through Paystack, by mobile money (MTN MoMo, Telecel Cash, AT Money) or card, in cedis.
+Tunewell takes payment through Paystack, by mobile money (MTN MoMo, Telecel Cash, AT Money) or card, in cedis.
 The code is already in place. It needs a Paystack business, two keys stored as GitHub secrets, and a webhook address.
 
 Never paste a key into a chat, an email or the code. Keys go only into GitHub secrets (step 4).
@@ -10,7 +10,7 @@ Never paste a key into a chat, an email or the code. Keys go only into GitHub se
 1. Sign up at https://dashboard.paystack.com/#/signup with your email. Choose **Ghana**.
 2. Pick the business type:
    - **Starter business**: no business registration yet. You need a Ghana Card (or passport) and a personal mobile money or bank account for payouts. All the names must match.
-   - **Registered business**: once "Dwomsua" (or your company) is registered with the Registrar-General, you add the certificate, the registration form, your TIN and a bank account in the business name.
+   - **Registered business**: once "Tunewell" (or your company) is registered with the Registrar-General, you add the certificate, the registration form, your TIN and a bank account in the business name.
 3. You start in **Test mode**. Nothing real is charged.
 
 ## 2. Fill in Compliance (to go live later)
@@ -56,7 +56,7 @@ When you go live, put the same address in **Live Webhook URL**.
 
 ## 6. Deploy
 
-GitHub, then **Actions**, then **Deploy Dwomsua to Modal**, then **Run workflow** (or push anything to `main`).
+GitHub, then **Actions**, then **Deploy Tunewell to Modal**, then **Run workflow** (or push anything to `main`).
 The deploy copies the keys into Modal. Modal needs credit on the account first.
 
 Until a key is set, the Plans screen says payments open soon.
@@ -66,7 +66,7 @@ Until a key is set, the Plans screen says payments open soon.
 1. Open the site, sign in, go to **Plans**, choose **Monthly (49 cedis)** and tap **Pay**.
 2. On Paystack's page use a test card: `4084 0840 8408 4081`, any future expiry date, CVV `408`.
    Or test mobile money with the MTN number `0551234987`.
-3. You come back to Dwomsua and the plan shows as Unlimited.
+3. You come back to Tunewell and the plan shows as Unlimited.
 4. In the Paystack dashboard, **Transactions** shows the test payment as successful.
 
 If the plan doesn't switch on: check the webhook address in step 5, then in Paystack open the transaction and look at the webhook attempts.

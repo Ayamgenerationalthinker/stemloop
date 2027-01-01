@@ -2,7 +2,7 @@ import { View, Text } from "react-native";
 import Svg, { Rect, Path, G } from "react-native-svg";
 import { C, F } from "@/theme";
 
-export const NAME = "Dwomsua";
+export const NAME = "Tunewell";
 
 // the mark: a note whose head is the song in its parts, layer on layer
 export function Mark({ size = 24 }: { size?: number; light?: boolean }) {

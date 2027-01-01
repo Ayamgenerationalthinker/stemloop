@@ -72,7 +72,7 @@ export default function JobScreen() {
 
   const share = async () => {
     const link = Platform.OS === "web" ? window.location.href : `${API}/job/${id}`;
-    try { await Share.share({ message: `${title}: practise it on Dwomsua ${link}` }); } catch {}
+    try { await Share.share({ message: `${title}: practise it on Tunewell ${link}` }); } catch {}
   };
 
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
@@ -175,6 +175,20 @@ export default function JobScreen() {
           {r.warnings.map((w) => (
             <Text key={w} style={{ marginTop: 14, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>{w}</Text>
           ))}
+
+          {/* a free song: only the first minutes were processed */}
+          {job.preview ? (
+            <View style={{ marginTop: 20, borderRadius: 18, backgroundColor: C.chip, padding: 16, flexDirection: "row", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+              <Text style={{ flex: 1, minWidth: 200, fontFamily: F.regular, fontSize: 14, lineHeight: 20, color: C.ink }}>
+                <Text style={{ fontFamily: F.semibold }}>{`Free preview: the first ${Math.round(job.preview.seconds / 60)} minutes. `}</Text>
+                {`The whole song is ${fmt(job.preview.full_minutes * 60)} long. Go Unlimited to get all of it.`}
+              </Text>
+              <Pressable onPress={unlock} accessibilityRole="button"
+                style={({ pressed }) => ({ height: 44, paddingHorizontal: 18, borderRadius: 14, backgroundColor: C.blue, opacity: pressed ? 0.85 : 1, alignItems: "center", justifyContent: "center" })}>
+                <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.onBlue }}>Get the whole song</Text>
+              </Pressable>
+            </View>
+          ) : null}
 
           {/* mixer: every part together, each with its own volume */}
           <View style={{ marginTop: 26 }}>

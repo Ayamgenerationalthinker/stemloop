@@ -89,7 +89,7 @@ export default function Plans() {
     <View style={{ borderRadius: 28, backgroundColor: C.card, padding: wide ? 30 : 22, overflow: "hidden" }}>
       <View pointerEvents="none" style={{ position: "absolute", right: -90, top: -110, width: 320, height: 320, borderRadius: 160, backgroundColor: "rgba(46,68,240,0.3)" }} />
       <View pointerEvents="none" style={{ position: "absolute", left: -120, bottom: -160, width: 300, height: 300, borderRadius: 150, backgroundColor: "rgba(46,68,240,0.18)" }} />
-      <Text style={{ fontFamily: F.semibold, fontSize: 13, color: "#AEB6FF" }}>Dwomsua Unlimited</Text>
+      <Text style={{ fontFamily: F.semibold, fontSize: 13, color: "#AEB6FF" }}>Tunewell Unlimited</Text>
 
       {/* monthly / yearly */}
       <View accessibilityRole="radiogroup" style={{ marginTop: 14, flexDirection: "row", backgroundColor: "rgba(255,255,255,0.08)", borderRadius: 14, padding: 4, alignSelf: "flex-start" }}>
@@ -193,7 +193,7 @@ export default function Plans() {
               <View style={{ borderRadius: 18, backgroundColor: "#F6F7FA", padding: 16 }}>
                 <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.ink }}>Free plan</Text>
                 <Text style={{ marginTop: 3, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>
-                  {`Your first song is free with everything in it. After that you get ${me?.free_songs_per_month ?? 3} free songs a month, up to ${fmtMin(me?.free_max_minutes ?? 8)} minutes each, split into vocals and the rest. Every other part and tool is Unlimited.`}
+                  {`Free songs are a preview: the first ${Math.round((me?.preview_seconds ?? 120) / 60)} minutes of the song. Your first one has every part and tool; after that you get ${me?.free_songs_per_month ?? 3} free previews a month, split into vocals and the rest. Whole songs, every part and every tool are Unlimited.`}
                   {me && !active && !me.welcome ? (me.free_songs_left > 0 ? ` You have ${me.free_songs_left} left this month.` : " You've used this month's free songs.") : ""}
                   {active ? ` Your Unlimited plan runs until ${passEnds(me)}.` : ""}
                 </Text>

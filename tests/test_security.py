@@ -111,7 +111,9 @@ def test_free_song_spent_once_under_parallel_uploads(tmp_path):
     ts = [threading.Thread(target=go) for _ in range(5)]
     [t.start() for t in ts]
     [t.join() for t in ts]
-    assert got.count("welcome") == 1 and got.count("refused") == 4
+    from backend.accounts import FREE_SONGS
+    assert got.count("welcome") == 1 and got.count("free:song") == min(4, FREE_SONGS)
+    assert got.count("refused") == 4 - min(4, FREE_SONGS)
 
 
 def test_web_limits_and_headers(tmp_path, song, monkeypatch):

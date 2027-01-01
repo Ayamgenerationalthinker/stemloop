@@ -171,11 +171,16 @@ def test_key_change_and_mix_download(tmp_path):
     assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()["status"] == "done" and len(calls) == n
     assert c.get(f"/api/jobs/{jid}/pitch/2").json()["status"] == "done"
     assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 9}).status_code == 400
-    # opening a song warms one key up and one down, quietly
+    # the free first song: no keys prepared in advance (that costs GPU time); Unlimited songs get them
+    assert c.post(f"/api/jobs/{jid}/warm").json()["status"] == "skipped"
+    store[jid] = {**store[jid], "paid_with": "pass"}
+    # opening an Unlimited song warms one key up and one down, quietly
     assert c.post(f"/api/jobs/{jid}/warm").json()["status"] == "done"
     assert c.get(f"/api/jobs/{jid}/pitch/-1").json()["status"] == "done"
-    # the keys next to it were made ready on the same machine: stepping again is instant
-    for m in (1, 3):
+    # an Unlimited key change also gets the keys next to it ready on the same machine
+    assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 2}).json()["status"] == "done"
+    c.post(f"/api/jobs/{jid}/pitch", json={"semitones": 4})
+    for m in (3, 5):
         assert c.get(f"/api/jobs/{jid}/pitch/{m}").json()["status"] == "done"
         n = len(calls)
         assert c.post(f"/api/jobs/{jid}/pitch", json={"semitones": m}).json()["status"] == "done" and len(calls) == n

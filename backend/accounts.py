@@ -18,7 +18,8 @@ import time
 # (vocals and the rest only, up to FREE_SONG_MAX minutes each). Paid plans: everything, for a month or a year.
 # of audio each calendar month. Paid plans: unlimited for a month or a year.
 FREE_SONGS = int(os.environ.get("FREE_SONGS_PER_MONTH", 3))         # free plan: songs a month after the first
-FREE_SONG_MAX = float(os.environ.get("FREE_SONG_MAX_MINUTES", 8))    # how long a free-plan song may be
+FREE_SONG_MAX = float(os.environ.get("FREE_SONG_MAX_MINUTES", 20))   # free songs: any length is accepted...
+PREVIEW_SECONDS = int(os.environ.get("FREE_PREVIEW_SECONDS", 120))   # ...but only the first 2 minutes are processed
 MAX_MINUTES = float(os.environ.get("MAX_MINUTES", 20))             # any song: up to 20 minutes
 PASS_CAP = int(os.environ.get("PASS_SONG_CAP", 60))               # fair use: songs per calendar month
 UNKNOWN_MINUTES = 5.0                                              # if a file's length can't be read
@@ -73,7 +74,7 @@ def public(user):
     return {"id": user["id"], "name": user["name"], "email": user["email"],
             "welcome": not user.get("welcome_used", False),
             "free_songs_left": max(0, FREE_SONGS - _free_used(user)), "free_songs_per_month": FREE_SONGS,
-            "free_max_minutes": FREE_SONG_MAX, "max_minutes": MAX_MINUTES,
+            "free_max_minutes": FREE_SONG_MAX, "max_minutes": MAX_MINUTES, "preview_seconds": PREVIEW_SECONDS,
             "credits": user.get("credits", 0),
             "pass_until": user.get("pass_until") if active else None,
             "pass_plan": user.get("pass_plan") if active else None,
@@ -217,9 +218,6 @@ class Accounts:
             used = "credit"
         elif user.get("free_songs", 0) >= FREE_SONGS:
             raise AuthError(f"You've used your {FREE_SONGS} free songs this month. Go Unlimited to keep going.", 402)
-        elif cost > FREE_SONG_MAX:
-            raise AuthError(f"Free songs can be up to {FREE_SONG_MAX:g} minutes; this one is {cost:g}. "
-                            "Go Unlimited for songs up to 20 minutes.", 402)
         else:
             user["free_songs"] = user.get("free_songs", 0) + 1
             used = "free:song"

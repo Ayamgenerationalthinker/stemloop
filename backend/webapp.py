@@ -31,6 +31,38 @@ def _nop():
     pass
 
 
+# ---- monthly compute budget (keeps Modal inside its free monthly credits) --------------------
+# Rough cost of each kind of work on a T4 GPU / CPU machines, in US dollars. Estimates, on purpose
+# a little high: they only decide when to pause new work, never what anyone is charged.
+COST = {"song_base": 0.012, "song_per_min": 0.007, "voices_per_min": 0.004, "pitch": 0.008,
+        "warm": 0.016, "export": 0.004}
+BUDGET_FREE = float(os.environ.get("BUDGET_FREE_USD", 12))    # free songs pause at this much a month
+BUDGET_ALL = float(os.environ.get("BUDGET_TOTAL_USD", 25))    # new songs for everyone pause here
+
+
+def _month_key(kind):
+    return f"spend:{time.strftime('%Y-%m', time.gmtime())}:{kind}"
+
+
+def spend(store, usd, free):
+    """Add an estimated cost to this month's totals (all work, and free-plan work)."""
+    try:
+        store[_month_key("all")] = round(store.get(_month_key("all"), 0.0) + usd, 4)
+        if free:
+            store[_month_key("free")] = round(store.get(_month_key("free"), 0.0) + usd, 4)
+    except Exception as e:                      # bookkeeping must never break the work itself
+        print("spend write failed", repr(e))
+
+
+def budget_left(store, free):
+    """None when there's room this month; otherwise the message to show."""
+    if store.get(_month_key("all"), 0.0) >= BUDGET_ALL:
+        return "New songs are paused for the rest of this month. Your songs already here still work."
+    if free and store.get(_month_key("free"), 0.0) >= BUDGET_FREE:
+        return "Free songs are full this month. Go Unlimited to keep going, or come back on the 1st."
+    return None
+
+
 def job_dir(data_dir, job_id):
     return Path(data_dir) / "jobs" / job_id
 
@@ -72,7 +104,7 @@ def run_render(data_dir, store, kind, job_id, params, commit=_nop, reload=_nop):
         print("render failed", kind, job_id, traceback.format_exc())
         result = {"status": "error", "error": str(e) if isinstance(e, ValueError) else "That didn't work. Try again."}
     store[key] = {**result, "updated": time.time()}
-    if kind == "pitch" and result["status"] == "done" and params.get("neighbours", True):
+    if kind == "pitch" and result["status"] == "done" and params.get("neighbours", False):
         _warm_neighbours(data_dir, store, job_id, params["semitones"], commit)
     return result
 
@@ -277,22 +309,60 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         from starlette.concurrency import run_in_threadpool
         return await run_in_threadpool(start_job, request, user, d, d / f"input{ext}", name, key, used)
 
-    def _same_song(user, path):
-        """The person already sent this exact file and its job is running or done: reuse it."""
+    def _digest(path):
         h = hashlib.sha256()
         with open(path, "rb") as f:
             while chunk := f.read(1 << 20):
                 h.update(chunk)
-        dup_key = f"dup:{user['id']}:{h.hexdigest()[:32]}"
+        return h.hexdigest()[:32]
+
+    def _same_song(user, digest, free):
+        """The person already sent this exact file (on the same plan) and its job is running or done: reuse it."""
+        dup_key = f"dup:{user['id']}:{digest}:{'preview' if free else 'full'}"
         prev = store.get(dup_key)
         rec = store.get(prev) if prev else None
         if rec and rec.get("status") in ("queued", "processing", "done") and job_dir(data_dir, prev).exists():
             return dup_key, prev
         return dup_key, None
 
+    def _trim(path, seconds):
+        """Keep only the first `seconds` of the song (free plan). Same format, no re-encoding."""
+        import subprocess
+        tmp = path.with_name("cut" + path.suffix)
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-t", str(seconds), "-c", "copy", str(tmp)],
+                           capture_output=True, timeout=60)
+        if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:   # some files won't copy-cut: re-encode
+            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-t", str(seconds), str(tmp)],
+                               capture_output=True, timeout=120)
+        if r.returncode != 0:
+            raise HTTPException(400, "That file isn't a song we can read. Use an MP3, WAV or M4A file.")
+        tmp.replace(path)
+
+    def _reuse_done(digest, tier, free, job_id, d):
+        """Someone already separated this exact file on the same plan: copy their finished parts
+        instead of separating it again (same bytes in, same parts out; costs no GPU time)."""
+        gkey = f"song:{digest}:{tier}:{'preview' if free else 'full'}"
+        prev = store.get(gkey)
+        rec = store.get(prev) if prev else None
+        src = job_dir(data_dir, prev) / "out" if prev else None
+        if not (rec and rec.get("status") == "done" and rec.get("report") and src and src.exists()):
+            return gkey, None
+        try:
+            shutil.copytree(src, d / "out", ignore=shutil.ignore_patterns("pitch", "exports", "*.zip"))
+        except Exception:
+            print("reuse copy failed", prev, traceback.format_exc())
+            shutil.rmtree(d / "out", ignore_errors=True)
+            return gkey, None
+        files = {k: v for k, v in rec["report"].get("files", {}).items() if (d / "out" / v).exists()}
+        return gkey, {**rec["report"], "files": files}
+
     def start_job(request, user, d, path, name, key, used):
+        from .accounts import PREVIEW_SECONDS
         job_id = d.name
-        dup_key, prev = _same_song(user, path)
+        paid = accounts.has_paid(user)
+        free = not paid                               # free plan (first song too): the first 2 minutes only
+        digest = _digest(path)
+        dup_key, prev = _same_song(user, digest, free)
         if prev:                                      # a double tap or a retry: no second job, no second charge
             shutil.rmtree(d, ignore_errors=True)
             return {"jobId": prev, "reused": True}
@@ -306,26 +376,47 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         if running >= max_running:
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(429, f"You have {running} songs being separated. Wait for one to finish.")
-        paid = accounts.has_paid(user)
+        full_minutes = minutes
+        if free:
+            minutes = min(minutes, PREVIEW_SECONDS / 60)
+        why = budget_left(store, free)
+        if why:
+            shutil.rmtree(d, ignore_errors=True)
+            raise HTTPException(503, why)
         budget_key = "freebudget:" + time.strftime("%Y-%m-%d", time.gmtime())
         if not paid and store.get(budget_key, 0) >= free_daily:
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(503, "Free separations are full for today. Try again tomorrow, or go Unlimited.")
         try:
-            paid_with = accounts.charge_song(user, minutes)
+            paid_with = accounts.charge_song(user, full_minutes)
         except AuthError as e:
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(e.status, str(e))
+        if free and full_minutes * 60 > PREVIEW_SECONDS + 1:
+            _trim(path, PREVIEW_SECONDS)             # free: the first 2 minutes only
         accounts.add_jobs(user, job_id)
         store[key] = used + 1
         if not paid:
             store[budget_key] = store.get(budget_key, 0) + minutes
+        tier = "basic" if str(paid_with).startswith("free:") else "full"
         store[job_id] = {"status": "queued", "stage": "starting", "progress": 1,
                          "filename": name, "created": time.time(), "updated": time.time(),
                          "uid": user["id"], "paid_with": paid_with,
                          # the first song and Unlimited get everything; free minutes get vocals and the rest
-                         "tier": "basic" if str(paid_with).startswith("free:") else "full",
+                         "tier": tier,
                          "keep_days": 30 if paid_with in ("pass", "credit") else 7}
+        if free and full_minutes * 60 > PREVIEW_SECONDS + 1:
+            store[job_id]["preview"] = {"seconds": PREVIEW_SECONDS, "full_minutes": round(full_minutes, 2)}
+        gkey, report = _reuse_done(digest, tier, free, job_id, d)
+        if report:                                    # separated before: ready at once, no GPU time
+            for p in d.glob("input.*"):
+                p.unlink(missing_ok=True)
+            store[job_id] = {**store[job_id], "status": "done", "stage": "done", "progress": 100,
+                             "report": report, "reused_from": store.get(gkey), "updated": time.time()}
+            commit()
+            store[dup_key] = job_id
+            return {"jobId": job_id}
+        spend(store, COST["song_base"] + COST["song_per_min"] * minutes, free)
         commit()
         try:
             spawn(job_id)
@@ -335,6 +426,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             accounts.refund_song(user["id"], paid_with)
             raise HTTPException(502, "The processing server is unavailable.")
         store[dup_key] = job_id
+        store[gkey] = job_id                          # the next identical upload can reuse these parts
         return {"jobId": job_id}
 
     @app.post("/api/jobs/link")
@@ -382,7 +474,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
                 except Exception:
                     print("refund failed", job_id, traceback.format_exc())
             store[job_id] = job
-        out = {k: job.get(k) for k in ("status", "stage", "progress", "error", "report", "filename", "keep_days")}
+        out = {k: job.get(k) for k in ("status", "stage", "progress", "error", "report", "filename", "keep_days", "preview")}
         urls = {}
         if job.get("status") == "done" and job.get("report"):
             for k, p in job["report"].get("files", {}).items():
@@ -444,7 +536,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
                     z.writestr(f"{title} - {label}.txt", chart)
             z.writestr("Read me.txt", f"{title}\n\nPlace every audio file and both MIDI files at the very start of your session (bar 1, "
                        "time 0). The tempo map follows the song's real beats, so your bar lines line up with the music.\n"
-                       "Audio: " + ("24-bit FLAC, 44.1 kHz." if lossless else "MP3, 320 kbps.") + "\n\nMade with Dwomsua.\n")
+                       "Audio: " + ("24-bit FLAC, 44.1 kHz." if lossless else "MP3, 320 kbps.") + "\n\nMade with Tunewell.\n")
         tmp.close()
         return FileResponse(tmp.name, media_type="application/zip",
                             filename=f"{title} - {'studio pack' if lossless else 'stems'}.zip",
@@ -487,6 +579,13 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
             return rec
         rec = {"status": "working", "updated": time.time()}
         store[key] = rec
+        job = store.get(job_id) or {}
+        paid_song = job.get("paid_with") in ("pass", "credit")
+        if kind == "pitch":
+            params = {**params, "neighbours": paid_song}   # keys one up and down ready in advance: Unlimited only
+        mins = float((job.get("report") or {}).get("duration_seconds", 240)) / 60
+        spend(store, {"pitch": COST["pitch"] * (3 if paid_song else 1), "warm": COST["warm"],
+                      "voices": COST["voices_per_min"] * mins}.get(kind, COST["export"]), not paid_song)
         try:
             (spawn_render or (lambda *a: None))(kind, job_id, {**params, "key": key})
         except Exception:
@@ -521,8 +620,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         plays at once. Quiet: never an error for the person, never counted as a key change."""
         user = need_user(request)
         job = done_job(job_id)
-        if job.get("tier") == "basic" or (job.get("report") or {}).get("tier") == "basic":
-            return {"status": "skipped"}                  # free songs don't change key
+        if job.get("paid_with") not in ("pass", "credit"):
+            return {"status": "skipped"}                  # keys ready in advance: Unlimited songs only
         if all((store.get(f"{job_id}:pitch:{m:+d}") or {}).get("status") == "done" for m in (1, -1)):
             return {"status": "done"}
         day = f"warms:{user['id']}:{time.strftime('%Y-%m-%d', time.gmtime())}"
@@ -662,7 +761,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         local = host.split(":")[0] in ("localhost", "127.0.0.1", "testserver")
         u = urlparse(base)
         same_site = u.netloc == host and (u.scheme == "https" or local)
-        if not (same_site or base.startswith(("dwomsua://", "stemloop://", "exp://"))):
+        if not (same_site or base.startswith(("tunewell://", "dwomsua://", "stemloop://", "exp://"))):
             base = f"{'http' if local else 'https'}://{host}/paid"   # never send people back to someone else's site
         return auth_call(lambda: accounts.start_payment(user, body.get("pack"), base, paystack))
 

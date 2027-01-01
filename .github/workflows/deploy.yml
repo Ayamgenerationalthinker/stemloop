@@ -1,4 +1,4 @@
-name: Deploy Dwomsua to Modal
+name: Deploy Tunewell to Modal
 on:
   push:
     branches: [main]

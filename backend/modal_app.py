@@ -97,7 +97,8 @@ def _paystack():
 # so it stays small (Modal bills what a machine reserves, even while it waits).
 # With a GPU, this machine separates the song itself, then analyses and saves the parts on its own cores.
 @app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=4.0 if GPU else 2.0, memory=16384 if GPU else 12288,
-              timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=8)
+              timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=8,
+              scaledown_window=30)   # shut down 30 s after the last song: idle machines still cost money
 def process_job(job_id: str):
     from backend.webapp import run_job
     from pipeline.process import process
@@ -191,7 +192,8 @@ def separate_whole(job_id: str, src: str, quality: str):
     return separate_chunk.local(job_id, src, 0, 0, None, quality)
 
 
-@app.function(image=render_image, cpu=float(RENDER_CPUS), memory=8192, volumes={DATA: volume}, timeout=20 * 60)
+@app.function(image=render_image, cpu=float(RENDER_CPUS), memory=8192, volumes={DATA: volume}, timeout=20 * 60,
+              scaledown_window=30)
 def render_task(kind: str, job_id: str, params: dict):
     """Key changes and mix downloads: ffmpeg + Rubber Band on CPU, no GPU needed. Every piece of
     every part runs at once, one per processor: Modal bills processor-seconds, so 32 processors
@@ -202,6 +204,7 @@ def render_task(kind: str, job_id: str, params: dict):
 
 # Lead and backing vocals: a big model, quick on a GPU (on CPU it takes many minutes, so it gets a big machine)
 @app.function(image=gpu_image, gpu=GPU, cpu=4.0 if GPU else 8.0, memory=16384, volumes={DATA: volume}, timeout=60 * 60,
+              scaledown_window=30,
               max_containers=4)
 def voices_task(kind: str, job_id: str, params: dict):
     from backend.webapp import run_render

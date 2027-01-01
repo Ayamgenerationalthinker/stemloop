@@ -55,7 +55,7 @@ export default function Home({ onPick, onLink, onOpen, error }:
       </Text>
       <DropZone out={out} onChoose={choose} onFile={onPick} wide={wide}
         hint={!auth.me ? "" : passActive(auth.me) ? `Unlimited is on. Songs up to ${auth.me.max_minutes} minutes.`
-          : auth.me.welcome ? "Your first song is free, with every part and tool."
+          : auth.me.welcome ? `Your first song is free: the first ${Math.round((auth.me.preview_seconds ?? 120) / 60)} minutes, with every part and tool.`
           : freeLine(auth.me)} />
       {out ? null : <LinkBox onAdd={onLink} />}
       {error ? <Text accessibilityLiveRegion="polite" style={{ marginTop: 14, fontFamily: F.semibold, fontSize: 14, lineHeight: 20, color: C.danger }}>{error}</Text> : null}

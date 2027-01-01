@@ -3,7 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { API } from "@/api";
 
 export type Me = { id: string; name: string; email: string; welcome: boolean; free_songs_left: number;
-  free_songs_per_month: number; free_max_minutes: number; max_minutes: number; credits: number;
+  free_songs_per_month: number; free_max_minutes: number; max_minutes: number; preview_seconds?: number; credits: number;
   pass_until?: number | null; pass_plan?: string | null; pass_left?: number;
   songs_this_month?: number; member_since?: number;
   payments?: { ref: string; plan: string; amount_ghs: number; paid_at: number; until: number }[] };
@@ -104,4 +104,4 @@ export const planSentence = (me: Me | null) => {
 
 /** The free plan in one line: songs left, how long, what they get. */
 export const freeLine = (me: Me) =>
-  `${me.free_songs_left} of ${me.free_songs_per_month} free songs left this month, up to ${fmtMin(me.free_max_minutes)} minutes each, vocals and the rest.`;
+  `${me.free_songs_left} of ${me.free_songs_per_month} free songs left this month: the first ${Math.round((me.preview_seconds ?? 120) / 60)} minutes of each, vocals and the rest.`;

@@ -1,7 +1,6 @@
-# Dwomsua (formerly Unmix and StemLoop)
+# Tunewell (formerly Unmix and StemLoop)
 
-*Dwomsua* is Twi for "learning the song" (*dwom*, song, and *sua*, learn). It's a practice app for
-church and band musicians: upload a song and get
+A practice app for church and band musicians: upload a song and get
 
 - **Every part:** vocals (and lead and backing vocals apart), drums, bass, keys, guitar and piano when they're there, and the instrumental.
 - **Practice tools:** chords in time, key change through all 12 keys (the singer keeps their own voice), speed, section loops, click and count-in.
@@ -50,8 +49,13 @@ python3 tests/dev_server.py     # http://127.0.0.1:8765 using synthetic stems
 
 ## Accounts and payments
 
-- People create an account (email and password) to upload. Their first song is free (up to 20 minutes).
-  After that the free plan gives 10 minutes of songs each month (`FREE_MINUTES_PER_MONTH`).
+- People create an account (email and password) to upload. Free songs are a preview: only the first
+  2 minutes are processed (`FREE_PREVIEW_SECONDS`). The first song has every part and tool; after that
+  the free plan gives 3 previews a month (`FREE_SONGS_PER_MONTH`), split into vocals and the rest.
+- Monthly compute budget, so Modal stays inside its free credits: free songs pause at about $12 of
+  estimated use a month (`BUDGET_FREE_USD`), new songs for everyone at $25 (`BUDGET_TOTAL_USD`).
+  An identical file someone already separated is copied, not separated again. Keys one up and one
+  down are prepared in advance only for Unlimited songs, and idle machines shut down after 30 s.
 - Unlimited: GH₵49 for 30 days or GH₵399 for a year (change with `STEMLOOP_PACKS`). Paid once by mobile
   money or card through Paystack; nothing renews by itself, buying again adds the time. Fair use:
   `PASS_SONG_CAP`=150 songs a month. A song that fails is given back.

@@ -70,10 +70,11 @@ def test_first_song_free_then_free_songs_and_refunds():
     u = a.user_for(tok)
     assert a.charge_song(u, minutes=12) == "welcome"          # first song: everything, any length up to 20
     assert not A.public(a.user_for(tok))["welcome"]
-    with pytest.raises(AuthError) as e:                       # free songs have a length limit
-        a.charge_song(u, minutes=A.FREE_SONG_MAX + 1)
-    assert e.value.status == 402 and "Unlimited" in str(e.value)
-    for _ in range(A.FREE_SONGS):
+    assert a.charge_song(u, minutes=9) == "free:song"           # any length: only the first 2 minutes get processed
+    with pytest.raises(AuthError) as e:                       # but never longer than any song may be
+        a.charge_song(u, minutes=A.MAX_MINUTES + 1)
+    assert e.value.status == 413
+    for _ in range(A.FREE_SONGS - 1):
         assert a.charge_song(u, minutes=4) == "free:song"
     assert A.public(a.user_for(tok))["free_songs_left"] == 0
     with pytest.raises(AuthError) as e:

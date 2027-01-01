@@ -16,7 +16,7 @@ export default function Paid() {
     let stop = false;
     (async () => {
       await boot();
-      if (!token()) return setState({ kind: "away", text: "Payment received. Go back to the Dwomsua app; your plan is waiting there." });
+      if (!token()) return setState({ kind: "away", text: "Payment received. Go back to the Tunewell app; your plan is waiting there." });
       if (!ref) return setState({ kind: "fail", text: "No payment to check." });
       for (let i = 0; i < 8 && !stop; i++) {
         try {

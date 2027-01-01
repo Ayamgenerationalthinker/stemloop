@@ -131,7 +131,7 @@ export default function Chart() {
                 </View>
               ))}
               <Text style={{ marginTop: 22, fontFamily: F.regular, fontSize: 12, color: C.muted }}>
-                One box is one bar; a dot means the chord holds. Chords are detected by Dwomsua and can be wrong in places.
+                One box is one bar; a dot means the chord holds. Chords are detected by Tunewell and can be wrong in places.
               </Text>
             </>
           ) : null}

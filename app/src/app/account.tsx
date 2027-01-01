@@ -63,7 +63,7 @@ export default function Account() {
               <View style={{ marginTop: 12 }}>
                 {me.welcome ? (
                   <Text style={{ fontFamily: F.regular, fontSize: 15, lineHeight: 22, color: "rgba(255,255,255,0.82)" }}>
-                    Your first song is free, with every part and tool.
+                    {`Your first song is free: the first ${Math.round((me.preview_seconds ?? 120) / 60)} minutes, with every part and tool.`}
                   </Text>
                 ) : (
                   <>

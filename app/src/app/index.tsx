@@ -76,7 +76,7 @@ export default function Index() {
           <Text accessibilityLiveRegion="polite" style={{ marginTop: 6, textAlign: "center", fontFamily: F.regular, fontSize: 15, lineHeight: 22, color: C.muted }}>
             {uploading.link ? "Getting the song from the link…"
               : uploading.pct >= 100 ? "Sent. Starting the separation…"
-              : `Sending the song to Dwomsua${uploading.left ? `, about ${uploading.left < 60 ? `${uploading.left} s` : `${Math.ceil(uploading.left / 60)} min`} left` : ""}`}
+              : `Sending the song to Tunewell${uploading.left ? `, about ${uploading.left < 60 ? `${uploading.left} s` : `${Math.ceil(uploading.left / 60)} min`} left` : ""}`}
           </Text>
           <Steps at={uploading.pct >= 100 ? 1 : 0} />
         </View>

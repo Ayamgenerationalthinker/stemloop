@@ -18,6 +18,7 @@ export type Job = {
   status: "queued" | "processing" | "done" | "error" | "deleted";
   stage?: string; progress: number; error?: string; filename: string;
   report?: Report; urls: Record<string, string>; keep_days?: number;
+  preview?: { seconds: number; full_minutes: number };   // a free song: only its first minutes were processed
 };
 
 export type Picked = { name: string; size?: number; uri: string; mimeType?: string; file?: File };
@@ -46,7 +47,7 @@ export function uploadSong(song: Picked, onProgress: (pct: number) => void, auth
 export async function getJob(id: string): Promise<Job> {
   const r = await fetch(`${API}/api/jobs/${id}`);
   if (r.status === 404) throw new Error("This song is no longer available.");
-  if (!r.ok) throw new Error("Couldn't reach Dwomsua. Retrying…");
+  if (!r.ok) throw new Error("Couldn't reach Tunewell. Retrying…");
   return r.json();
 }
 
