@@ -96,9 +96,12 @@ def _paystack():
 # Without a GPU this machine only coordinates: the heavy separation runs on the piece machines,
 # so it stays small (Modal bills what a machine reserves, even while it waits).
 # With a GPU, this machine separates the song itself, then analyses and saves the parts on its own cores.
-@app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=4.0 if GPU else 2.0, memory=16384 if GPU else 12288,
+# Modal bills the larger of what a machine reserves and what it uses, also while it waits idle, so each
+# machine reserves little and may grow up to its limit only while it is working.
+@app.function(image=gpu_image, gpu=GPU, secrets=secrets, cpu=(2.0, 8.0) if GPU else 2.0,
+              memory=(8192, 16384) if GPU else 12288,
               timeout=(20 if GPU else 90) * 60, volumes={DATA: volume}, max_containers=8,
-              scaledown_window=120)  # awake 2 min after a song: the next song or the vocal split starts warm
+              scaledown_window=60)   # awake 1 min after a song, then off: nothing is billed while no one uses it
 def process_job(job_id: str):
     from backend.webapp import run_job
     from pipeline.process import process
@@ -203,8 +206,8 @@ def separate_whole(job_id: str, src: str, quality: str):
     return separate_chunk.local(job_id, src, 0, 0, None, quality)
 
 
-@app.function(image=render_image, cpu=float(RENDER_CPUS), memory=8192, volumes={DATA: volume}, timeout=20 * 60,
-              scaledown_window=60)
+@app.function(image=render_image, cpu=(8.0, float(RENDER_CPUS)), memory=(4096, 8192), volumes={DATA: volume},
+              timeout=20 * 60, scaledown_window=20)
 def render_task(kind: str, job_id: str, params: dict):
     """Key changes and mix downloads: ffmpeg + Rubber Band on CPU, no GPU needed. Every piece of
     every part runs at once, one per processor: Modal bills processor-seconds, so 32 processors
@@ -215,18 +218,18 @@ def render_task(kind: str, job_id: str, params: dict):
 
 # Lead and backing vocals: a big model, quick on a GPU (on CPU it takes many minutes, so it gets a big machine)
 @app.function(image=gpu_image, gpu=GPU, cpu=4.0 if GPU else 8.0, memory=16384, volumes={DATA: volume}, timeout=60 * 60,
-              scaledown_window=120,
+              scaledown_window=30,   # rarely used now: the vocal split runs inside the song's own job
               max_containers=4)
 def voices_task(kind: str, job_id: str, params: dict):
     from backend.webapp import run_render
     return run_render(DATA, jobs, kind, job_id, params, commit=volume.commit, reload=volume.reload)
 
 
-# The web server streams every part to the player at once: a full core and 1 GB (Modal's default is
-# an eighth of a core and 128 MB, which made Play crawl), awake 5 minutes after the last request so a
-# practice session never meets a cold start. Idle cost: about a third of a US cent per session.
+# The web server streams every part to the player at once: it may use up to 2 cores and 2 GB while
+# busy (Modal's default of an eighth of a core made Play crawl), but reserves only a quarter core and
+# 512 MB, so waiting costs almost nothing; it stays up 2 minutes after the last request, then stops.
 @app.function(image=web_image, volumes={DATA: volume}, timeout=10 * 60, secrets=secrets,
-              cpu=1.0, memory=1024, scaledown_window=300)
+              cpu=(0.25, 2.0), memory=(512, 2048), scaledown_window=120)
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app()
 def web():
