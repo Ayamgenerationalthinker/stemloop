@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-PERSIST = ("user:", "uid:", "pay:", "tok:", "revenue:")
+PERSIST = ("user:", "uid:", "pay:", "tok:", "revenue:", "msg:")
 
 
 class DurableStore:

@@ -30,7 +30,7 @@ def make(tmp_path, monkeypatch, mail=True):
 def test_public_info_and_health(tmp_path, monkeypatch):
     c, _, _ = make(tmp_path, monkeypatch)
     i = c.get("/api/info").json()
-    assert i["reset_by_email"] and i["support_email"] == "help@example.com" and i["packs"]
+    assert i["reset_by_email"] and i["packs"] and "support_email" not in i          # the inbox is never shown
     h = c.get("/api/health").json()
     assert h == {"ok": True, "payments": "test", "email": True}
 
@@ -65,7 +65,7 @@ def test_password_reset(tmp_path, monkeypatch):
 def test_reset_without_email_points_to_support(tmp_path, monkeypatch):
     c, _, _ = make(tmp_path, monkeypatch, mail=False)
     r = c.post("/api/auth/forgot", json={"email": "ama@example.com"})
-    assert r.status_code == 503 and "help@example.com" in r.json()["detail"]
+    assert r.status_code == 503 and "Contact page" in r.json()["detail"] and "help@example.com" not in r.json()["detail"]
     assert c.get("/api/info").json()["reset_by_email"] is False
 
 
@@ -92,3 +92,19 @@ def test_daily_backup(tmp_path):
         (tmp_path / "backups" / f"accounts-{d}.tar.gz").write_bytes(b"x")
     backup(tmp_path / "accounts", tmp_path / "backups", keep=2)
     assert len(list((tmp_path / "backups").glob("accounts-*.tar.gz"))) == 2
+
+
+def test_contact_message_goes_to_inbox(tmp_path, monkeypatch):
+    c, acc, _ = make(tmp_path, monkeypatch)
+    got = []
+    monkeypatch.setattr(mailer, "forward", lambda to, msg: got.append((to, msg)) or True)
+    body = {"name": "Kojo", "email": "kojo@example.com", "topic": "Payment", "message": "My payment didn't show up."}
+    assert c.post("/api/contact", json={**body, "email": "nope"}).status_code == 400
+    assert c.post("/api/contact", json=body).json() == {"ok": True}
+    assert got[0][0] == "help@example.com" and got[0][1]["message"] == "My payment didn't show up."
+    kept = [v for k, v in acc.s.items() if k.startswith("msg:")]
+    assert kept and kept[0]["sent"] is True
+    assert c.post("/api/contact", json={**body, "website": "spam"}).json() == {"ok": True} and len(got) == 1   # robot
+    for _ in range(4):
+        c.post("/api/contact", json=body)
+    assert c.post("/api/contact", json=body).status_code == 429

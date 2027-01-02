@@ -755,20 +755,21 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     # ------------------------------------------------------------ forgotten password, account deletion
     from . import mailer
 
-    def support_email():
+    def inbox():
+        """Where contact messages go: the SUPPORT_EMAIL secret. Server side only, never shown on the site."""
         v = os.environ.get("SUPPORT_EMAIL", "").strip()
-        return v if v not in ("", "none") else "princefiebor10@gmail.com"      # until a Tunewell address exists
+        return "" if v in ("", "none") else v
 
     @app.get("/api/info")
     def info():
         """What the app needs before anyone signs in: prices, how to reset a password, who to contact."""
-        return JSONResponse({"packs": get_packs(), "reset_by_email": mailer.enabled(), "support_email": support_email()},
+        return JSONResponse({"packs": get_packs(), "reset_by_email": mailer.enabled()},
                             headers={"cache-control": "no-store"})
 
     @app.post("/api/auth/forgot")
     def forgot(body: dict, request: Request):
         if not mailer.enabled():
-            raise HTTPException(503, f"Write to {support_email() or 'us'} from your account's email and we'll help you back in.")
+            raise HTTPException(503, "Send us a message from the Contact page with your account's email, and we'll help you back in.")
         day = time.strftime("%Y-%m-%d", time.gmtime())
         lim = "forgot:" + hashlib.sha256(f"{salt}{ip_of(request)}".encode()).hexdigest()[:24] + ":" + day
         email = str(body.get("email") or "").strip().lower()[:200]
@@ -789,6 +790,40 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
                 print("reset email failed:", type(e).__name__)
         # the same answer whether or not the email has an account
         return {"ok": True, "message": "If that email has a Tunewell account, a reset link is on its way. Check your inbox and spam."}
+
+    @app.post("/api/contact")
+    def contact(body: dict, request: Request):
+        """A message from the Contact page. Kept, then sent to the inbox; the address is never shown."""
+        if str(body.get("website") or "").strip():          # a field people can't see: only robots fill it in
+            return {"ok": True}
+        name = str(body.get("name") or "").strip()[:80]
+        email = str(body.get("email") or "").strip().lower()[:200]
+        topic = str(body.get("topic") or "Other").strip()[:40]
+        text = str(body.get("message") or "").strip()[:4000]
+        if not name:
+            raise HTTPException(400, "Enter your name.")
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            raise HTTPException(400, "Enter a valid email address, so we can reply.")
+        if len(text) < 5:
+            raise HTTPException(400, "Write your message.")
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        lim = "contact:" + hashlib.sha256(f"{salt}{ip_of(request)}".encode()).hexdigest()[:24] + ":" + day
+        if store.get(lim, 0) >= 5:
+            raise HTTPException(429, "You've sent 5 messages today. We'll reply to those first.")
+        store[lim] = store.get(lim, 0) + 1
+        user = accounts.user_for(bearer(request)) if accounts else None
+        msg = {"name": name, "email": email, "topic": topic, "message": text, "at": time.time(),
+               "account": (user or {}).get("email"), "sent": False}
+        key = f"msg:{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{uuid.uuid4().hex[:6]}"
+        to = inbox()
+        if to:
+            try:
+                msg["sent"] = mailer.forward(to, msg)
+            except Exception as e:
+                print("contact message not sent:", type(e).__name__)
+        if accounts:
+            accounts.s[key] = msg                              # kept even if sending failed
+        return {"ok": True}
 
     @app.post("/api/auth/reset")
     def reset(body: dict):

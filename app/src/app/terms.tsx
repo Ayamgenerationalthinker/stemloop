@@ -1,9 +1,7 @@
 import Page, { H, P } from "@/components/Page";
-import { useInfo } from "@/info";
 
 export default function Terms() {
-  const info = useInfo();
-  const contact = info?.support_email || "the address on our Contact page";
+  const contact = "us on the Contact page";
   return (
     <Page title="Terms of use">
       <P>Last updated 2 January 2027. These terms are an agreement between you and Tunewell, based in Ghana. By creating an account you agree to them.</P>
@@ -22,7 +20,7 @@ export default function Terms() {
       <H>Liability</H>
       <P>As far as the law allows, Tunewell is not liable for indirect losses, and our total liability to you is limited to what you paid us in the last 12 months.</P>
       <H>Changes and law</H>
-      <P>We may update these terms and will show the date above. The laws of Ghana apply. Questions: {contact}.</P>
+      <P>We may update these terms and will show the date above. The laws of Ghana apply. Questions: write to {contact}.</P>
     </Page>
   );
 }

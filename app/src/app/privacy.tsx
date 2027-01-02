@@ -1,9 +1,7 @@
 import Page, { H, P } from "@/components/Page";
-import { useInfo } from "@/info";
 
 export default function Privacy() {
-  const info = useInfo();
-  const contact = info?.support_email || "the address on our Contact page";
+  const contact = "us on the Contact page";
   return (
     <Page title="Privacy">
       <P>Last updated 2 January 2027. Tunewell is based in Ghana. This page says what we keep about you and why.</P>

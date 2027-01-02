@@ -18,8 +18,11 @@ export default function Forgot() {
   if (info && !info.reset_by_email) {
     return (
       <Page title="Forgot your password?">
-        <P>{`Write to ${info.support_email || "us through the Contact page"} from the email you signed up with, and we'll help you back into your account.`}</P>
-        <View style={{ marginTop: 24 }}><Button title="Back to sign in" kind="plain" onPress={() => router.replace("/signin")} /></View>
+        <P>Send us a message with the email you signed up with, and we'll help you back into your account.</P>
+        <View style={{ marginTop: 24, gap: 10 }}>
+          <Button title="Send us a message" onPress={() => router.push({ pathname: "/contact", params: { topic: "Sign-in" } })} />
+          <Button title="Back to sign in" kind="plain" onPress={() => router.replace("/signin")} />
+        </View>
       </Page>
     );
   }
