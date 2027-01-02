@@ -249,6 +249,9 @@ def cleanup():
     from backend.webapp import cleanup as do_cleanup
     volume.reload()
     print("removed", do_cleanup(DATA, jobs, commit=volume.commit), "old jobs")
+    from backend.durable import backup
+    print("backed up accounts to", backup(f"{DATA}/accounts", f"{DATA}/backups"))
+    volume.commit()
     # make sure every account, payment and session is also on the volume (older ones were Dict-only)
     from backend.durable import PERSIST
     store, n = account_store(), 0

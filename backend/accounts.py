@@ -6,6 +6,7 @@ Storage is any dict-like object (a modal.Dict in the cloud, a dict in tests):
     tok:<sha256(token)> -> {"uid", "exp", "iat"}    sign-in sessions (30 days); only a hash is kept
     pay:<reference>   -> {"uid", "pack", "status"}  each payment is credited once
     fail:<key>        -> {"n", "t"}                 sign-in attempt limiter
+    reset:<sha256(token)> -> {"email", "exp"}       password-reset links (30 minutes, used once)
 """
 import hashlib
 import hmac
@@ -277,6 +278,55 @@ class Accounts:
         self._save(user)
         return self._session(user)             # this device stays signed in
 
+    # ------------------------------------------------------------- forgotten password
+    RESET_MINUTES = 30
+
+    def start_reset(self, email):
+        """A one-time link token for this account, or None when there is no such account
+        (the caller says the same thing either way, so nobody can test which emails have accounts)."""
+        email = (email or "").strip().lower()
+        user = self.s.get(f"user:{email}") if EMAIL_RE.match(email) else None
+        if not user:
+            return None
+        tok = secrets.token_urlsafe(32)
+        self.s[f"reset:{hashlib.sha256(tok.encode()).hexdigest()}"] = {"email": email, "exp": time.time() + self.RESET_MINUTES * 60}
+        return tok
+
+    def finish_reset(self, token, new):
+        key = f"reset:{hashlib.sha256((token or '').encode()).hexdigest()}"
+        rec = self.s.get(key) if token and len(token) <= 200 else None
+        if not rec or rec["exp"] < time.time():
+            raise AuthError("This link has expired or was already used. Ask for a new one.", 400)
+        if len(new or "") < 8:
+            raise AuthError("Use a password of at least 8 characters.")
+        if len(new) > 200:
+            raise AuthError("Use a password of 200 characters or fewer.")
+        user = self.s.get(f"user:{rec['email']}")
+        try:
+            del self.s[key]                        # a link works once
+        except Exception:
+            pass
+        if not user:
+            raise AuthError("This link has expired or was already used. Ask for a new one.", 400)
+        user["salt"] = secrets.token_hex(16)
+        user["pw"] = _hash(new, user["salt"])
+        user["pw_at"] = time.time()                # every device signed in before is signed out
+        self._save(user)
+        return self._session(user), public(user)
+
+    def delete_account(self, user, password):
+        """The person deletes their account: sign-in details and song list go. Payment records stay
+        (they are the business's accounts), without the person's name or email."""
+        user = self._fresh(user)
+        if not hmac.compare_digest(_hash(password or "", user["salt"]), user["pw"]):
+            raise AuthError("Your password isn't right.", 403)
+        for k in (f"user:{user['email']}", f"uid:{user['id']}"):
+            try:
+                del self.s[k]
+            except Exception:
+                pass
+        return user.get("jobs", [])
+
     def add_jobs(self, user, job_id):
         unlock = self._lock(user["id"])
         try:
@@ -345,6 +395,11 @@ class Accounts:
             user.setdefault("payments", []).append({"ref": reference, "plan": user["pass_plan"],
                 "amount_ghs": pack["price_ghs"], "paid_at": time.time(), "until": user["pass_until"]})
             user["payments"] = user["payments"][-50:]
+            try:                                   # this month's takings: paying users get machine time from them
+                k = f"revenue:{_month()}"
+                self.s[k] = round(float(self.s.get(k, 0) or 0) + float(pack["price_ghs"]), 2)
+            except Exception:
+                pass
         else:
             user["credits"] = user.get("credits", 0) + int(pack["songs"])
         self._save(user)

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import LegalLinks from "@/components/LegalLinks";
 import { View, Text, Pressable, ScrollView, KeyboardAvoidingView, Platform, useWindowDimensions, Image } from "react-native";
 import { router, Redirect } from "expo-router";
 import Logo, { NAME } from "@/components/Logo";
@@ -128,10 +129,14 @@ export default function SignIn() {
           ))}
         </View>
       ) : (
-        <Text style={{ marginTop: 16, textAlign: "center", fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>
-          Forgot your password? Contact support.
-        </Text>
+        <Pressable onPress={() => router.push("/forgot")} accessibilityRole="link" style={{ marginTop: 16, alignSelf: "center", minHeight: 32, justifyContent: "center" }}>
+          <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.blue }}>Forgot your password?</Text>
+        </Pressable>
       )}
+      <Text style={{ marginTop: 24, textAlign: "center", fontFamily: F.regular, fontSize: 12, lineHeight: 18, color: C.muted }}>
+        {up ? "By creating an account you agree to the Terms and Privacy policy." : " "}
+      </Text>
+      <View style={{ marginTop: 10 }}><LegalLinks /></View>
     </View>
   );
 

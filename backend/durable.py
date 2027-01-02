@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-PERSIST = ("user:", "uid:", "pay:", "tok:")
+PERSIST = ("user:", "uid:", "pay:", "tok:", "revenue:")
 
 
 class DurableStore:
@@ -112,3 +112,21 @@ class DurableStore:
             del self.cache[key]
         except KeyError:
             pass
+
+
+def backup(root, dest, keep=30):
+    """A dated copy of every account, payment and session file (run daily). Protects against a bad
+    write or a bug wiping records: any day of the last `keep` can be put back. Returns the file made."""
+    import tarfile
+    root, dest = Path(root), Path(dest)
+    if not root.is_dir():
+        return None
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / f"accounts-{time.strftime('%Y-%m-%d', time.gmtime())}.tar.gz"
+    tmp = out.with_suffix(".tmp")
+    with tarfile.open(tmp, "w:gz") as t:
+        t.add(root, arcname="accounts")
+    os.replace(tmp, out)
+    for old in sorted(dest.glob("accounts-*.tar.gz"))[:-keep]:
+        old.unlink(missing_ok=True)
+    return out

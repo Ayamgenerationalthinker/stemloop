@@ -65,6 +65,12 @@ export async function signOut() {
   await signOutLocal();
 }
 export const setMe = (me: Me) => set({ me });
+/** A reset link from email: choose a new password and stay signed in on this device. */
+export const resetPassword = (tok: string, password: string) => start("/api/auth/reset", { token: tok, password });
+export async function deleteAccount(password: string) {
+  await call("/api/me/delete", { method: "POST", body: JSON.stringify({ password }) });
+  await signOutLocal();
+}
 /** Changing the password signs out every other device; this one gets a new session. */
 export async function changePassword(current: string, next: string) {
   const b = await call("/api/me/password", { method: "POST", body: JSON.stringify({ current, new: next }) });

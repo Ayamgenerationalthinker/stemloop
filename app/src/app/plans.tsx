@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, Pressable, ScrollView, AppState, Platform, Linking, useWindowDimensions, ActivityIndicator } from "react-native";
 import { router, Redirect, useFocusEffect, useLocalSearchParams } from "expo-router";
 import TopBar from "@/components/TopBar";
+import LegalLinks from "@/components/LegalLinks";
+import { useInfo } from "@/info";
 import InstrumentIcon from "@/components/InstrumentIcon";
 import { BackIcon } from "@/components/Icon";
 import { api, fmtMin, passActive, passEnds, planSentence, refresh, setMe, useAuth, type Pack } from "@/auth";
@@ -10,7 +12,7 @@ import { C, F, WIDE } from "@/theme";
 const FEATURES: { icon: string; title: string; text: string }[] = [
   { icon: "instrumental", title: "Every part", text: "Vocals, drums, bass, guitar, keys" },
   { icon: "piano", title: "Chords and charts", text: "Shapes, Nashville numbers, print" },
-  { icon: "guitar", title: "Key and speed", text: "Every part moves together" },
+  { icon: "guitar", title: "Speed", text: "Slow down without changing the key" },
   { icon: "click", title: "Practice tools", text: "Sections, loops, click, count-in" },
   { icon: "drums", title: "Studio pack", text: "24-bit stems, tempo map, MIDI" },
   { icon: "vocals", title: "Mix and keep", text: "Export your mix; songs kept 30 days" },
@@ -35,7 +37,8 @@ export default function Plans() {
   const pending = useRef<string | null>(null);
 
   useFocusEffect(useCallback(() => { refresh(); }, []));
-  const plans = auth.packs.filter((p) => p.kind === "pass");
+  const info = useInfo();
+  const plans = (auth.packs.length ? auth.packs : info?.packs || []).filter((p) => p.kind === "pass");
   const monthly = plans.find((p) => (p.days || 30) <= 31);
   const year = plans.find((p) => (p.days || 0) >= 360);
   const chosen: Pack | undefined = yearly ? year ?? monthly : monthly ?? year;
@@ -58,10 +61,11 @@ export default function Plans() {
     return () => sub.remove();
   }, []);
 
-  if (auth.ready && !auth.token) return <Redirect href="/signin" />;
+  // signed out: prices are still shown; buying asks to sign up first
 
   const buy = async () => {
     if (!chosen) return;
+    if (!auth.token) { router.push("/signin"); return; }
     setBusy(true); setNote(null);
     try {
       const web = Platform.OS === "web";
@@ -214,6 +218,7 @@ export default function Plans() {
             </View>
           </View>
         </View>
+        <View style={{ marginTop: 36 }}><LegalLinks /></View>
       </ScrollView>
     </View>
   );

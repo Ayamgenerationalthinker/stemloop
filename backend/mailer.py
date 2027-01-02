@@ -1,0 +1,38 @@
+"""Sending email (password-reset links) through Resend.
+
+Off until two secrets are set: RESEND_API_KEY and MAIL_FROM (an address on a domain verified
+in Resend, e.g. "Tunewell <hello@tunewell.app>"). While off, the app tells people to write to
+SUPPORT_EMAIL instead.
+"""
+import json
+import os
+import urllib.request
+from html import escape
+
+
+def enabled():
+    return bool(os.environ.get("RESEND_API_KEY", "").strip() not in ("", "none")
+                and os.environ.get("MAIL_FROM", "").strip() not in ("", "none"))
+
+
+def send(to, subject, text, html=None):
+    body = {"from": os.environ["MAIL_FROM"].strip(), "to": [to], "subject": subject, "text": text}
+    if html:
+        body["html"] = html
+    req = urllib.request.Request(
+        "https://api.resend.com/emails", data=json.dumps(body).encode(), method="POST",
+        headers={"Authorization": f"Bearer {os.environ['RESEND_API_KEY'].strip()}",
+                 "Content-Type": "application/json", "User-Agent": "Tunewell/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.status < 300
+
+
+def reset_email(name, link):
+    text = (f"Hi {name},\n\nSomeone (hopefully you) asked to reset your Tunewell password. "
+            f"Open this link within 30 minutes to choose a new one:\n\n{link}\n\n"
+            "If you didn't ask, ignore this email. Your password stays the same.\n\nTunewell")
+    html = (f"<p>Hi {escape(name)},</p><p>Someone (hopefully you) asked to reset your Tunewell password. "
+            f"Open this link within 30 minutes to choose a new one:</p>"
+            f"<p><a href=\"{escape(link)}\">Choose a new password</a></p>"
+            "<p>If you didn't ask, ignore this email. Your password stays the same.</p><p>Tunewell</p>")
+    return text, html

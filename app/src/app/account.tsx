@@ -4,7 +4,8 @@ import { router, Redirect } from "expo-router";
 import TopBar from "@/components/TopBar";
 import Field from "@/components/Field";
 import { BackIcon } from "@/components/Icon";
-import { api, changePassword, passActive, passEnds, setMe, signOut, useAuth } from "@/auth";
+import { api, changePassword, deleteAccount, passActive, passEnds, setMe, signOut, useAuth } from "@/auth";
+import LegalLinks from "@/components/LegalLinks";
 import { C, F, WIDE } from "@/theme";
 
 const day = (t?: number) => (t ? new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
@@ -116,8 +117,44 @@ export default function Account() {
               backgroundColor: pressed || hovered ? "#FFF5F5" : C.bg, alignItems: "center", justifyContent: "center" })}>
             <Text style={{ fontFamily: F.semibold, fontSize: 15, color: C.danger }}>Sign out</Text>
           </Pressable>
+          <Section title="Delete account"><DeleteForm /></Section>
+          <View style={{ marginTop: 32 }}><LegalLinks /></View>
         </View>
       </ScrollView>
+    </View>
+  );
+}
+
+function DeleteForm() {
+  const [open, setOpen] = useState(false);
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!open) {
+    return (
+      <>
+        <Text style={{ fontFamily: F.regular, fontSize: 14, lineHeight: 20, color: C.muted }}>Deletes your account, your songs and their parts. This can't be undone, and any Unlimited days left are lost.</Text>
+        <Pressable onPress={() => setOpen(true)} accessibilityRole="button" style={{ marginTop: 12, minHeight: 40, justifyContent: "center", alignSelf: "flex-start" }}>
+          <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.danger }}>Delete my account</Text>
+        </Pressable>
+      </>
+    );
+  }
+  const go = async () => {
+    setBusy(true); setErr(null);
+    try { await deleteAccount(pw); router.replace("/signin"); } catch (e: any) { setErr(e.message); setBusy(false); }
+  };
+  return (
+    <View style={{ gap: 12 }}>
+      <Field label="Type your password to confirm" value={pw} onChangeText={setPw} secure autoComplete="current-password" textContentType="password" />
+      {err ? <Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.danger }}>{err}</Text> : null}
+      <View style={{ flexDirection: "row", gap: 16, alignItems: "center" }}>
+        <Pressable onPress={go} disabled={busy || !pw} accessibilityRole="button"
+          style={{ height: 46, paddingHorizontal: 20, borderRadius: 14, backgroundColor: C.danger, opacity: !pw ? 0.4 : 1, alignItems: "center", justifyContent: "center" }}>
+          {busy ? <ActivityIndicator color="#fff" /> : <Text style={{ fontFamily: F.semibold, fontSize: 14, color: "#fff" }}>Delete everything</Text>}
+        </Pressable>
+        <Pressable onPress={() => { setOpen(false); setPw(""); }} accessibilityRole="button"><Text style={{ fontFamily: F.semibold, fontSize: 14, color: C.muted }}>Cancel</Text></Pressable>
+      </View>
     </View>
   );
 }

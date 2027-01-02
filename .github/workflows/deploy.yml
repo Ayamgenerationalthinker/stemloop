@@ -23,12 +23,20 @@ jobs:
         run: |
           modal secret create stemloop-secrets --force \
             PAYSTACK_SECRET_KEY="${PAYSTACK_SECRET_KEY:-none}" \
-            PAYSTACK_WEBHOOK_SECRET="${PAYSTACK_WEBHOOK_SECRET:-none}"
+            PAYSTACK_WEBHOOK_SECRET="${PAYSTACK_WEBHOOK_SECRET:-none}" \
+            RESEND_API_KEY="${RESEND_API_KEY:-none}" \
+            MAIL_FROM="${MAIL_FROM:-none}" \
+            SUPPORT_EMAIL="${SUPPORT_EMAIL:-none}" \
+            STEMLOOP_SALT="${STEMLOOP_SALT:-stemloop}"
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
           PAYSTACK_WEBHOOK_SECRET: ${{ secrets.PAYSTACK_WEBHOOK_SECRET }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
+          STEMLOOP_SALT: ${{ secrets.STEMLOOP_SALT }}
       - name: Deploy
         run: modal deploy backend/modal_app.py
         env:

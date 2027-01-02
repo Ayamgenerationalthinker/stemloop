@@ -92,3 +92,11 @@ def test_spend_is_counted(tmp_path):
     W.spend(store, 0.02, False)
     assert abs(store[W._month_key("all")] - 0.07) < 1e-9 and abs(store[W._month_key("free")] - 0.05) < 1e-9
     assert W.budget_left(store, True) is None
+
+
+def test_paying_users_get_room_from_takings():
+    import backend.webapp as W
+    store = {W._month_key("all"): W.BUDGET_ALL + 1}
+    assert W.budget_left(store, False) is not None                    # base budget used up
+    assert W.budget_left(store, False, revenue_ghs=400) is None       # takings this month make room
+    assert W.budget_left(store, True, revenue_ghs=400) is not None    # but not for free songs

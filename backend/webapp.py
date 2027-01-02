@@ -37,7 +37,9 @@ def _nop():
 COST = {"song_base": 0.012, "song_per_min": 0.007, "voices_per_min": 0.004, "pitch": 0.008,
         "warm": 0.016, "export": 0.004}
 BUDGET_FREE = float(os.environ.get("BUDGET_FREE_USD", 12))    # free songs pause at this much a month
-BUDGET_ALL = float(os.environ.get("BUDGET_TOTAL_USD", 25))    # new songs for everyone pause here
+BUDGET_ALL = float(os.environ.get("BUDGET_TOTAL_USD", 25))    # new songs for everyone pause here...
+REVENUE_SHARE = float(os.environ.get("BUDGET_REVENUE_SHARE", 0.5))  # ...plus this share of the month's takings,
+GHS_USD = float(os.environ.get("GHS_USD", 0.065))                   # for paying users, so paying users never hit it
 
 
 def _month_key(kind):
@@ -54,9 +56,11 @@ def spend(store, usd, free):
         print("spend write failed", repr(e))
 
 
-def budget_left(store, free):
-    """None when there's room this month; otherwise the message to show."""
-    if store.get(_month_key("all"), 0.0) >= BUDGET_ALL:
+def budget_left(store, free, revenue_ghs=0.0):
+    """None when there's room this month; otherwise the message to show. Free songs stop at the
+    free budget; paid songs may use the base budget plus half of what people paid this month."""
+    room = BUDGET_ALL + (0 if free else REVENUE_SHARE * float(revenue_ghs or 0) * GHS_USD)
+    if store.get(_month_key("all"), 0.0) >= room:
         return "New songs are paused for the rest of this month. Your songs already here still work."
     if free and store.get(_month_key("free"), 0.0) >= BUDGET_FREE:
         return "Free songs are full this month. Go Unlimited to keep going, or come back on the 1st."
@@ -399,7 +403,7 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         full_minutes = minutes
         if free:
             minutes = min(minutes, PREVIEW_SECONDS / 60)
-        why = budget_left(store, free)
+        why = budget_left(store, free, (accounts.s.get(f"revenue:{time.strftime('%Y-%m', time.gmtime())}", 0) if accounts else 0))
         if why:
             shutil.rmtree(d, ignore_errors=True)
             raise HTTPException(503, why)
@@ -748,6 +752,63 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
         accounts.logout(bearer(request))
         return {"ok": True}
 
+    # ------------------------------------------------------------ forgotten password, account deletion
+    from . import mailer
+
+    def support_email():
+        return os.environ.get("SUPPORT_EMAIL", "").strip() if os.environ.get("SUPPORT_EMAIL", "").strip() not in ("", "none") else ""
+
+    @app.get("/api/info")
+    def info():
+        """What the app needs before anyone signs in: prices, how to reset a password, who to contact."""
+        return JSONResponse({"packs": get_packs(), "reset_by_email": mailer.enabled(), "support_email": support_email()},
+                            headers={"cache-control": "no-store"})
+
+    @app.post("/api/auth/forgot")
+    def forgot(body: dict, request: Request):
+        if not mailer.enabled():
+            raise HTTPException(503, f"Write to {support_email() or 'us'} from your account's email and we'll help you back in.")
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        lim = "forgot:" + hashlib.sha256(f"{salt}{ip_of(request)}".encode()).hexdigest()[:24] + ":" + day
+        email = str(body.get("email") or "").strip().lower()[:200]
+        elim = "forgot:" + hashlib.sha256(f"{salt}{email}".encode()).hexdigest()[:24] + ":" + day
+        if store.get(lim, 0) >= 10 or store.get(elim, 0) >= 3:
+            raise HTTPException(429, "Too many reset emails today. Try again tomorrow.")
+        store[lim], store[elim] = store.get(lim, 0) + 1, store.get(elim, 0) + 1
+        tok = accounts.start_reset(email)
+        if tok:
+            host = request.url.netloc
+            local = host.split(":")[0] in ("localhost", "127.0.0.1", "testserver")
+            link = f"{'http' if local else 'https'}://{host}/reset?token={tok}"
+            user = accounts.s.get(f"user:{email}") or {}
+            text, html = mailer.reset_email(user.get("name", "there"), link)
+            try:
+                mailer.send(email, "Reset your Tunewell password", text, html)
+            except Exception as e:
+                print("reset email failed:", type(e).__name__)
+        # the same answer whether or not the email has an account
+        return {"ok": True, "message": "If that email has a Tunewell account, a reset link is on its way. Check your inbox and spam."}
+
+    @app.post("/api/auth/reset")
+    def reset(body: dict):
+        tok, me = auth_call(lambda: accounts.finish_reset(body.get("token"), body.get("password")))
+        return {"token": tok, "me": me}
+
+    @app.post("/api/me/delete")
+    def delete_me(body: dict, request: Request):
+        user = need_user(request)
+        job_ids = auth_call(lambda: accounts.delete_account(user, body.get("password")))
+        for jid in job_ids:                          # their songs go too
+            if UUID_RE.match(jid):
+                shutil.rmtree(job_dir(data_dir, jid), ignore_errors=True)
+                j = store.get(jid)
+                if j:
+                    j.update(status="deleted", report=None, uid=None)
+                    store[jid] = j
+        commit()
+        accounts.logout(bearer(request))
+        return {"ok": True}
+
     @app.get("/api/me")
     def me(request: Request):
         user = need_user(request)
@@ -820,7 +881,9 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
 
     @app.get("/api/health")
     def health():
-        return {"ok": True}
+        key = getattr(paystack, "key", "") or ""
+        mode = "live" if key.startswith("sk_live") else "test" if key.startswith("sk_test") else "off"
+        return {"ok": True, "payments": mode, "email": mailer.enabled()}
 
     if site_dir and Path(site_dir).is_dir():
         site = Path(site_dir).resolve()
