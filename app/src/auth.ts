@@ -110,4 +110,4 @@ export const planSentence = (me: Me | null) => {
 
 /** The free plan in one line: songs left, how long, what they get. */
 export const freeLine = (me: Me) =>
-  `${me.free_songs_left} of ${me.free_songs_per_month} free songs left this month: the first ${Math.round((me.preview_seconds ?? 120) / 60)} minutes of each, vocals and the rest.`;
+  `${me.free_songs_left} free ${me.free_songs_left === 1 ? "preview" : "previews"} left this month (the first ${Math.round((me.preview_seconds ?? 120) / 60)} minutes of a song).`;

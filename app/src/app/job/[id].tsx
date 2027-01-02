@@ -16,11 +16,12 @@ import { C, F, WIDE, STEM, STEM_ORDER } from "@/theme";
 const STAGE_TEXT: Record<string, string> = {
   "waiting for a GPU": "Waiting to start", starting: "Getting ready", loading: "Getting ready",
   separating: "Separating the instruments", "saving stems": "Saving the stems",
-  "finding the tempo": "Finding the tempo", "making the click": "Making the click track",
+  "finding the tempo": "Finding the tempo and chords", "finding the chords": "Finding the tempo and chords",
+  "making the click": "Making the click track",
   "splitting lead and backing vocals": "Splitting lead and backing vocals",
   "uploading results": "Almost done",
 };
-const STEPS = ["Separating the instruments", "Saving the stems", "Finding the tempo", "Making the click track"];
+const STEPS = ["Separating the instruments", "Saving the stems", "Finding the tempo and chords", "Making the click track", "Splitting lead and backing vocals"];
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -173,9 +174,6 @@ export default function JobScreen() {
               </Pressable>
             </View>
           </View>
-          {r.warnings.map((w) => (
-            <Text key={w} style={{ marginTop: 14, fontFamily: F.regular, fontSize: 13, lineHeight: 19, color: C.muted }}>{w}</Text>
-          ))}
 
           {/* a free song: only the first minutes were processed */}
           {job.preview ? (

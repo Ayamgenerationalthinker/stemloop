@@ -7,7 +7,7 @@ import LegalLinks from "@/components/LegalLinks";
 import { C, F } from "@/theme";
 
 // A simple page anyone can open, signed in or not: logo, back, a title and its content.
-export default function Page({ title, children, width = 680 }: { title: string; children: ReactNode; width?: number }) {
+export default function Page({ title, lead, children, width = 680 }: { title: string; lead?: string; children: ReactNode; width?: number }) {
   const back = () => (router.canGoBack() ? router.back() : router.replace("/"));
   return (
     <ScrollView contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
@@ -22,8 +22,12 @@ export default function Page({ title, children, width = 680 }: { title: string; 
           <BackIcon color={C.muted} />
           <Text style={{ fontFamily: F.regular, fontSize: 15, color: C.muted }}>Back</Text>
         </Pressable>
-        <Text accessibilityRole="header" style={{ marginTop: 8, fontFamily: F.bold, fontSize: 30, lineHeight: 36, letterSpacing: -0.8, color: C.ink }}>{title}</Text>
-        <View style={{ marginTop: 16 }}>{children}</View>
+        <View style={{ marginTop: 8, borderRadius: 24, backgroundColor: "#EEF0FF", paddingHorizontal: 24, paddingVertical: 26, overflow: "hidden" }}>
+          <View pointerEvents="none" style={{ position: "absolute", right: -60, top: -80, width: 200, height: 200, borderRadius: 100, backgroundColor: "rgba(46,68,240,0.10)" }} />
+          <Text accessibilityRole="header" style={{ fontFamily: F.bold, fontSize: 30, lineHeight: 36, letterSpacing: -0.8, color: C.ink }}>{title}</Text>
+          {lead ? <Text style={{ marginTop: 8, fontFamily: F.regular, fontSize: 16, lineHeight: 24, color: "#3C4160" }}>{lead}</Text> : null}
+        </View>
+        <View style={{ marginTop: 12 }}>{children}</View>
         <View style={{ marginTop: 40 }}><LegalLinks /></View>
       </View>
     </ScrollView>

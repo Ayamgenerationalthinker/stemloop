@@ -359,7 +359,7 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
           {hasClick ? (
             <Pressable onPress={() => setClick(!clickOn)} accessibilityRole="switch" accessibilityState={{ checked: clickOn }}
               accessibilityLabel="Metronome"
-              style={({ pressed }) => ({ width: wide ? 110 : 92, borderRadius: 18, borderWidth: 1, borderColor: clickOn ? C.ink : C.line,
+              style={({ pressed }) => ({ width: wide ? 140 : 112, borderRadius: 18, borderWidth: 1, borderColor: clickOn ? C.ink : C.line,
                 backgroundColor: clickOn ? C.ink : "transparent", padding: 12, gap: 8, opacity: pressed ? 0.85 : 1 })}>
               <Text style={{ fontFamily: F.semibold, fontSize: 12, color: clickOn ? "rgba(255,255,255,0.7)" : C.muted }}>Metronome</Text>
               <Text style={{ fontFamily: F.bold, fontSize: 16, color: clickOn ? "#fff" : C.ink }}>{clickOn ? "On" : "Off"}</Text>
@@ -378,12 +378,6 @@ export default function MixerView({ song, parts, wide, onDownload, busy, exportO
               ))}
             </View>
           </View>
-          <Pressable onPress={() => setExportOpen(true)} accessibilityRole="button" accessibilityLabel="Export"
-            style={({ pressed, hovered }: any) => ({ width: wide ? 150 : 118, borderRadius: 18, backgroundColor: hovered || pressed ? "#E6E9FF" : "#EEF0FF",
-              padding: 12, justifyContent: "space-between" })}>
-            <DownloadIcon color={C.blue} size={20} />
-            <Text style={{ fontFamily: F.semibold, fontSize: 14, lineHeight: 18, color: C.blue }}>{"Export\nthis mix"}</Text>
-          </Pressable>
         </View>
       </View>}
       {keyErr ? <Text accessibilityLiveRegion="polite" style={{ fontFamily: F.semibold, fontSize: 13, color: C.danger }}>{keyErr}</Text> : null}
@@ -446,7 +440,7 @@ function ChordLane({ chords, time, semi, keyName, wide, onSeek, shape, setShape,
   const raw = (c: string) => transposeChord(c, shift, keyName);
   const nextIdx = chords.findIndex(([s, , c], i) => i > idx && c !== "N");
   // no-chord stretches (intros, breaks) stay short so the chords themselves fill the lane
-  const width = useCallback((s: number, e: number, c: string) => (c === "N" ? Math.min(72, Math.max(36, (e - s) * PX)) : Math.max(48, (e - s) * PX)), [PX]);
+  const width = useCallback((s: number, e: number, c: string) => (c === "N" ? Math.min(72, Math.max(36, (e - s) * PX)) : Math.max(64, (e - s) * PX)), [PX]);
   const xs = useMemo(() => { const a: number[] = []; let x = 0; for (const [s, e, c] of chords) { a.push(x); x += width(s, e, c) + 6; } return a; }, [chords, width]);
   useEffect(() => {
     if (vw) scroller.current?.scrollTo({ x: Math.max(0, xs[idx] - vw * 0.3), animated: true });
@@ -733,7 +727,7 @@ function Toggle({ label, on, color, onPress, a11y }: { label: string; on: boolea
 // a free-plan song: what Unlimited adds, and one way to get it
 function Unlock({ wide, onUnlock }: { wide: boolean; onUnlock?: () => void }) {
   const items = ["Drums, bass, guitar, piano and every other part", "Chords in time, shapes and Nashville numbers",
-    "Printable chord charts", "Change the key and the speed", "Song sections, loops, click and count-in",
+    "Printable chord charts", "Slow down without changing the pitch", "Song sections, loops, click and count-in",
     "Export your mix, or a studio pack for your DAW"];
   return (
     <View style={{ borderRadius: 24, borderWidth: 1, borderColor: C.line, padding: wide ? 22 : 18, gap: 14 }}>

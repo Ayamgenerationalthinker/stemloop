@@ -6,7 +6,7 @@ export default function Terms() {
   const contact = info?.support_email || "the address on our Contact page";
   return (
     <Page title="Terms of use">
-      <P>Last updated 2 January 2027. These terms are an agreement between you and Tunewell, run by Prince Ofosu Fiebor in Ghana. By creating an account you agree to them.</P>
+      <P>Last updated 2 January 2027. These terms are an agreement between you and Tunewell, based in Ghana. By creating an account you agree to them.</P>
       <H>What Tunewell does</H>
       <P>Tunewell splits a song you upload into its parts (vocals, drums, bass and more) and gives you practice tools: tempo, a click, chords, loops and speed. Results are made by software and can contain mistakes.</P>
       <H>Your songs and the law</H>

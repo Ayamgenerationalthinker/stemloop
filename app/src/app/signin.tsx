@@ -70,9 +70,6 @@ export default function SignIn() {
             Pull any song apart.
           </Text>
           <View style={{ marginTop: wide ? 26 : 14 }}><PartsPreview wide={wide} /></View>
-          <Text style={{ marginTop: wide ? 18 : 10, fontFamily: F.regular, fontSize: 10, color: "rgba(255,255,255,0.45)" }}>
-            Photo: cottonbro studio, Pexels
-          </Text>
         </View>
       </View>
     </View>

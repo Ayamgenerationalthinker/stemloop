@@ -756,7 +756,8 @@ def create_app(data_dir, store, spawn, reload=_nop, commit=_nop, site_dir=None, 
     from . import mailer
 
     def support_email():
-        return os.environ.get("SUPPORT_EMAIL", "").strip() if os.environ.get("SUPPORT_EMAIL", "").strip() not in ("", "none") else ""
+        v = os.environ.get("SUPPORT_EMAIL", "").strip()
+        return v if v not in ("", "none") else "princefiebor10@gmail.com"      # until a Tunewell address exists
 
     @app.get("/api/info")
     def info():

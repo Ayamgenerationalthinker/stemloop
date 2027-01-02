@@ -6,7 +6,7 @@ export default function Privacy() {
   const contact = info?.support_email || "the address on our Contact page";
   return (
     <Page title="Privacy">
-      <P>Last updated 2 January 2027. Tunewell is run by Prince Ofosu Fiebor in Ghana. This page says what we keep about you and why.</P>
+      <P>Last updated 2 January 2027. Tunewell is based in Ghana. This page says what we keep about you and why.</P>
       <H>What we keep</H>
       <P>Your name, email address and a scrambled form of your password (we can't read it). The songs you upload and the parts made from them. Your plan, payments (amount, date, a Paystack reference) and how many songs you've used. A scrambled form of your network address, only to stop abuse.</P>
       <H>What we don't keep</H>
