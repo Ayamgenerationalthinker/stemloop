@@ -126,14 +126,14 @@ export default function Plans() {
       ) : <ActivityIndicator style={{ marginTop: 30 }} color="#fff" />}
 
       <View style={{ marginTop: 22 }}>
-        {auth.ready && !auth.payments ? (
+        {auth.ready && auth.token && !auth.payments ? (
           <View style={{ height: 58, borderRadius: 18, backgroundColor: "rgba(255,255,255,0.1)", alignItems: "center", justifyContent: "center" }}>
             <Text style={{ fontFamily: F.semibold, fontSize: 15, color: "#C9CCD8" }}>Payments open soon</Text>
           </View>
         ) : (
           <Pressable onPress={buy} disabled={busy || !chosen} accessibilityRole="button" accessibilityLabel={chosen ? `Pay GH₵${chosen.price_ghs}` : "Pay"}
             style={({ pressed }) => ({ height: 58, borderRadius: 18, backgroundColor: "#fff", opacity: pressed ? 0.88 : 1, alignItems: "center", justifyContent: "center" })}>
-            {busy ? <ActivityIndicator color={C.ink} /> : <Text style={{ fontFamily: F.bold, fontSize: 17, color: C.ink }}>{chosen ? `Pay GH₵${chosen.price_ghs}` : "Pay"}</Text>}
+            {busy ? <ActivityIndicator color={C.ink} /> : <Text style={{ fontFamily: F.bold, fontSize: 17, color: C.ink }}>{!auth.token ? "Create a free account to start" : chosen ? `Pay GH₵${chosen.price_ghs}` : "Pay"}</Text>}
           </Pressable>
         )}
         <View style={{ marginTop: 14, flexDirection: "row", flexWrap: "wrap", gap: 6 }}>

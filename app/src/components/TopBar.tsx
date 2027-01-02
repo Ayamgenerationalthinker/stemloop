@@ -28,10 +28,17 @@ export default function TopBar({ maxWidth = 1120 }: { maxWidth?: number }) {
               </Text>
             </Pressable>
           ) : null}
-          <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel="Account"
-            style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: C.ink, alignItems: "center", justifyContent: "center" }}>
-            <Text style={{ fontFamily: F.bold, fontSize: 15, color: "#fff" }}>{initial}</Text>
-          </Pressable>
+          {me ? (
+            <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel="Account"
+              style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: C.ink, alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ fontFamily: F.bold, fontSize: 15, color: "#fff" }}>{initial}</Text>
+            </Pressable>
+          ) : (
+            <Pressable onPress={() => router.push("/signin")} accessibilityRole="button"
+              style={{ height: 36, paddingHorizontal: 16, borderRadius: 18, backgroundColor: C.ink, alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ fontFamily: F.semibold, fontSize: 14, color: "#fff" }}>Sign in</Text>
+            </Pressable>
+          )}
         </View>
       </View>
 
